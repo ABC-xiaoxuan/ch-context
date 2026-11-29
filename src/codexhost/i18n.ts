@@ -302,6 +302,10 @@ export const en = {
   windowSummaryLabel: 'Window volume',
   scaleModeLabel: 'Scale mode',
   turnDeltaLabel: 'Turn',
+  backToChat: 'Back to chat',
+  inlineTrigger: 'Context',
+  inlineTriggerTitle: 'Open Context Insights for this conversation',
+  inlineTriggerTitleFallback: 'Open Context Insights',
 } as const
 
 export type TranslationKey = keyof typeof en
@@ -605,6 +609,10 @@ export const zh: Record<TranslationKey, string> = {
   windowSummaryLabel: '窗口体量',
   scaleModeLabel: '高度模式',
   turnDeltaLabel: '本轮',
+  backToChat: '返回对话',
+  inlineTrigger: '上下文',
+  inlineTriggerTitle: '在当前会话中查看上下文洞察',
+  inlineTriggerTitleFallback: '在当前会话中打开上下文洞察',
 }
 
 export function translator(locale: string): Translate {

@@ -216,19 +216,21 @@ export function InlineRecordDetail({
 
   const renderFindBar = (): ReactElement | null =>
     findOpen ? (
-      <div className="ch-find-bar">
+      <div
+        className="ch-find-bar"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            event.preventDefault()
+            closeFind()
+          }
+        }}
+      >
         <input
           value={findQuery}
           onChange={(event) => {
             setFindQuery(event.target.value)
             setFindIndex(0)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation()
-              event.preventDefault()
-              closeFind()
-            }
           }}
           placeholder={t('findPlaceholder')}
           aria-label={t('findPlaceholder')}

@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useSyncExternalStore, type ReactElement } from 'react'
-import { createRoot } from 'react-dom/client'
 import { App, type DensityMode, type FontPreset, type PaletteTheme } from '../codexhost/App.tsx'
 import { acquireBundledFonts } from '../codexhost/fonts.ts'
 import type { ViewContext } from '../codexhost/hooks.ts'
+import { createConversationDock } from './conversation-dock.tsx'
+import { createSessionBridge } from './session-bridge.ts'
+import { createShadowMountManager } from './shadow.ts'
 import type { JsonObject, WebExtensionApi } from './types.ts'
 
 type Language = 'auto' | 'en' | 'zh'
@@ -261,7 +263,7 @@ const settingsText = {
       'Language applies for this activation. Settings could not be loaded or saved; choose a language again to retry.',
     about: 'About',
     aboutNote:
-      'Choose a conversation in the main panel to inspect the usage snapshots and history available from CodexHost. Current context occupancy and cumulative billed tokens are separate; unavailable values remain unknown.',
+      'Open Context Insights directly inside a conversation (from the composer dock on CodexHost 0.29+, or the floating button on earlier versions) or from the sidebar. Current context occupancy and cumulative billed tokens are separate; unavailable values remain unknown.',
     privacy: 'Read-only inspection and privacy',
     privacyNote:
       'Conversation data is read through the authenticated, same-origin CodexHost client channel. This extension does not change conversations, send their data to an external service, or start a backend process. Only extension UI preferences are saved in extension settings.',
@@ -298,7 +300,7 @@ const settingsText = {
     unavailable: '语言已在本次启用期间生效。设置加载或保存失败；请重新选择语言以重试。',
     about: '关于',
     aboutNote:
-      '在主面板中选择会话，查看 CodexHost 提供的用量快照和历史记录。当前上下文占用与累计计费用量分别展示；不可用的数据保持未知。',
+      '可在会话内直接点击“上下文”入口查看当前对话（CodexHost 0.29+ 位于输入框下方并自动锁定当前会话，旧版本提供会话内浮窗入口），也可从左侧栏打开总览。当前上下文占用与累计计费用量分别展示；不可用的数据保持未知。',
     privacy: '只读查看与隐私',
     privacyNote:
       '会话数据通过经过身份验证的同源 CodexHost 客户端通道读取。本扩展不会修改会话、向外部服务发送会话数据或启动后台进程。扩展设置仅保存界面偏好。',
@@ -529,11 +531,14 @@ export function activate(api: WebExtensionApi): () => void {
   if (api.signal.aborted) return noop
   let disposed = false
   const cleanups = new Set<() => void>()
-  const mounts = new Map<HTMLElement, () => void>()
   const own = (cleanup: () => void): void => {
     if (disposed) cleanup()
     else cleanups.add(cleanup)
   }
+  const unown = (cleanup: () => void): void => {
+    cleanups.delete(cleanup)
+  }
+  const shadowManager = createShadowMountManager(api, () => disposed, own, unown)
   const dispose = (): void => {
     if (disposed) return
     disposed = true
@@ -544,7 +549,7 @@ export function activate(api: WebExtensionApi): () => void {
       } catch {}
     }
     cleanups.clear()
-    mounts.clear()
+    shadowManager.clear()
   }
   api.signal.addEventListener('abort', dispose, { once: true })
   if (api.signal.aborted) {
@@ -554,80 +559,31 @@ export function activate(api: WebExtensionApi): () => void {
   try {
     const store = createPreferencesStore(api)
     own(store.dispose)
+    const sessionBridge = createSessionBridge(api)
+    own(sessionBridge.dispose)
+    const uiSession = {
+      adapter: {
+        current: {
+          getSnapshot: sessionBridge.getCurrentKeySnapshot,
+          subscribe: sessionBridge.subscribe,
+        },
+      },
+    }
+    const uiWorkspace =
+      typeof api.navigate?.openThread === 'function'
+        ? {
+            openSession(id: string): void {
+              sessionBridge.openThread(id)
+            },
+          }
+        : undefined
     const viewCtx: ViewContext = {
-      get: () => undefined,
+      get: (name: string) =>
+        name === 'uiSession' ? uiSession : name === 'uiWorkspace' ? uiWorkspace : undefined,
       locale: {
         getLocale: () => ({ active: store.getSnapshot().active }),
         subscribe: store.subscribe,
       },
-    }
-    const mount = (
-      container: HTMLElement,
-      signal: AbortSignal,
-      element: ReactElement,
-    ): (() => void) => {
-      if (disposed || api.signal.aborted || signal.aborted) return noop
-      mounts.get(container)?.()
-      if (disposed || api.signal.aborted || signal.aborted) return noop
-      const document = container.ownerDocument
-      const host = document.createElement('div')
-      host.dataset.chContextHost = ''
-      host.style.height = '100%'
-      host.style.minHeight = '0'
-      host.style.width = '100%'
-      const shadow = host.attachShadow({ mode: 'open' })
-      const stylesheet = document.createElement('link')
-      stylesheet.rel = 'stylesheet'
-      stylesheet.href = api.assets.url('web/style.css')
-      const inner = document.createElement('div')
-      inner.style.height = '100%'
-      inner.style.minHeight = '0'
-      shadow.append(stylesheet, inner)
-      if (disposed || api.signal.aborted || signal.aborted) return noop
-      const root = createRoot(inner)
-      let unmounted = false
-      const mirrorTheme = (): void => {
-        if (!unmounted)
-          host.toggleAttribute(
-            'data-ds-dark-theme',
-            document.body?.hasAttribute('data-ds-dark-theme') ?? false,
-          )
-      }
-      const observer = new MutationObserver(mirrorTheme)
-      const unmount = (): void => {
-        if (unmounted) return
-        unmounted = true
-        signal.removeEventListener('abort', unmount)
-        observer.disconnect()
-        if (mounts.get(container) === unmount) mounts.delete(container)
-        cleanups.delete(unmount)
-        try {
-          root.unmount()
-        } finally {
-          host.remove()
-        }
-      }
-      mounts.set(container, unmount)
-      own(unmount)
-      signal.addEventListener('abort', unmount, { once: true })
-      try {
-        if (disposed || api.signal.aborted || signal.aborted) unmount()
-        else {
-          mirrorTheme()
-          if (document.body)
-            observer.observe(document.body, {
-              attributes: true,
-              attributeFilter: ['data-ds-dark-theme'],
-            })
-          container.append(host)
-          if (disposed || api.signal.aborted || signal.aborted) unmount()
-          else root.render(element)
-        }
-      } catch (error) {
-        unmount()
-        throw error
-      }
-      return unmount
     }
     if (!disposed)
       own(
@@ -636,7 +592,7 @@ export function activate(api: WebExtensionApi): () => void {
           title,
           placement: 'main',
           render: (container, signal) =>
-            mount(container, signal, <PanelHost ctx={viewCtx} store={store} />),
+            shadowManager.mount(container, signal, <PanelHost ctx={viewCtx} store={store} />),
         }),
       )
     if (!disposed)
@@ -644,7 +600,19 @@ export function activate(api: WebExtensionApi): () => void {
         api.settings.registerPage({
           id: 'settings',
           title,
-          render: (container, signal) => mount(container, signal, <Settings store={store} />),
+          render: (container, signal) =>
+            shadowManager.mount(container, signal, <Settings store={store} />),
+        }),
+      )
+    if (!disposed)
+      own(
+        createConversationDock({
+          api,
+          preferences: store,
+          sessionBridge,
+          viewCtx,
+          shadowManager,
+          languageAction: <LanguageSelect store={store} />,
         }),
       )
     if (!disposed) api.track(dispose)

@@ -8,7 +8,7 @@ The marketplace package follows CodexHost's [Host extension development guide](h
 
 - Root `manifest.json` with **`manifestVersion: 2`**.
 - A standard ESM `web` entry exporting `activate(api)`.
-- Main-panel and settings contributions through the public `WebExtensionApi`.
+- Main-panel, settings and in-conversation overlay contributions through the public `WebExtensionApi` (`api.panels.register`, `api.settings.registerPage`, `api.dom.mount`, and optional `api.session` / `api.navigate` on CodexHost 0.29+).
 - Owned Shadow DOM with scoped CSS, self-contained React, bundled offline Inter Variable Latin typography, abort/dispose cleanup and extension-owned language, palette, density and font preferences.
 - **CH Web only**, with no `desktop`, `page`, `widget` or `backend` declaration. No extension backend process is started.
 - No private React/Cordis objects, ModuleLoader integration or credential files are used by the native entry. Data reads use the existing authenticated, same-origin Web client channel.
@@ -21,7 +21,7 @@ Use **Plugins → Plugin Center** in CodexHost 0.25.0 or newer. Import the publi
 https://github.com/ABC-xiaoxuan/ch-context
 ```
 
-Enable **Context Insights / 上下文洞察**, then open its sidebar entry. Choose a conversation in the panel. The native Web API does not expose the current conversation selection, so the extension does not guess it from private application state. Use the panel's language selector or its settings page for Auto / English / Chinese.
+Enable **Context Insights / 上下文洞察**. Inside any active conversation, click **Context / 上下文** to inspect context in place without leaving the chat (mounted in `composer-dock` beside CodexHost's native context meter and automatically locked to the active thread on CodexHost 0.29+, or via a compact in-conversation floating button on CodexHost 0.25–0.28). You can also open the sidebar entry for multi-conversation Overview and inspection. On CodexHost 0.29+, the sidebar entry remembers the last active conversation automatically; on earlier Hosts without `api.session`, selection remains explicit without guessing from private state. Use the panel's language selector or its settings page for Auto / English / Chinese.
 
 First marketplace registration requires the catalog maintainers' review. A public GitHub Release alone does not mean the extension is already listed.
 
@@ -51,7 +51,7 @@ npm run pack:market
 
 `npm run check` performs strict type checking, focused Node tests, both builds, and native/compatibility package validation. Browser commands require installed Chrome/Edge/Chromium; set `CH_CONTEXT_CHROME_PATH` when needed. Synthetic fixtures exercise UI and lifecycle without model turns or real conversation data.
 
-`npm run pack:market` creates `dist/ch-context-1.0.0.zip` and its SHA-256 file. The ZIP contains only the native manifest, prebuilt ESM/CSS, declared raster assets, documentation and licenses. ZIP timestamps and text line endings are normalized. Release images are also attached individually for the official registry's byte comparison.
+`npm run pack:market` creates `dist/ch-context-1.1.0.zip` and its SHA-256 file. The ZIP contains only the native manifest, prebuilt ESM/CSS, declared raster assets, documentation and licenses. ZIP timestamps and text line endings are normalized. Release images are also attached individually for the official registry's byte comparison.
 
 Tracked prebuilt files `web/index.mjs`, `web/style.css` and `lib/client.js` must be rebuilt with source changes. CI rejects stale artifacts. Never change published ZIP bytes without increasing the manifest version.
 

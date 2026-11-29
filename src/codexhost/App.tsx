@@ -41,6 +41,8 @@ export interface AppProps {
   palette?: PaletteTheme
   density?: DensityMode
   font?: FontPreset
+  headerLeading?: ReactNode
+  headerMeta?: ReactNode
   headerActions?: ReactNode
 }
 
@@ -52,6 +54,8 @@ export function App({
   palette = 'crisp',
   density = 'comfortable',
   font = 'modern',
+  headerLeading,
+  headerMeta,
   headerActions,
 }: AppProps): ReactElement {
   const surface = useRef<HTMLDivElement>(null)
@@ -201,6 +205,7 @@ export function App({
       <div className="ch-shell">
         <header className={`ch-page-heading ${embedded ? 'ch-heading-embedded' : ''}`}>
           <div className="ch-heading-left">
+            {headerLeading}
             <div className="ch-heading-title">
               <div className="ch-brand-icon" aria-hidden="true">
                 <Icon size={14} />
@@ -220,6 +225,7 @@ export function App({
                 </div>
               </div>
             </div>
+            {headerMeta}
             {!embedded && (
               <>
                 <span className="ch-divider-v" aria-hidden="true" />
