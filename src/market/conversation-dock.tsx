@@ -1,15 +1,24 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
   type ReactElement,
 } from 'react'
+import { fmt } from '../client/format.ts'
+import { CodexHostClient } from '../codexhost/api.ts'
 import { App, type DensityMode, type FontPreset, type PaletteTheme } from '../codexhost/App.tsx'
 import { Icon } from '../codexhost/components.tsx'
+import { formatUsd } from '../codexhost/format.ts'
 import type { ViewContext } from '../codexhost/hooks.ts'
 import { translator } from '../codexhost/i18n.ts'
-import { isThreadId } from '../codexhost/model.ts'
+import { isThreadId, usageOf } from '../codexhost/model.ts'
+import {
+  getThreadOccupancy,
+  publishThreadUsage,
+  subscribeThreadOccupancy,
+} from '../codexhost/sample-store.ts'
 import type { SessionBridge } from './session-bridge.ts'
 import type { ShadowMountManager } from './shadow.ts'
 import type { WebExtensionApi, WebExtensionMount } from './types.ts'
@@ -19,11 +28,14 @@ export interface InlinePreferencesSnapshot {
   readonly palette: PaletteTheme
   readonly density: DensityMode
   readonly font: FontPreset
+  readonly overlayMode?: 'full' | 'drawer'
+  readonly dockLiveBadge?: boolean
 }
 
 export interface InlinePreferencesSource {
   getSnapshot(): InlinePreferencesSnapshot
   subscribe(listener: () => void): () => void
+  selectOverlayMode?(mode: 'full' | 'drawer'): Promise<void>
 }
 
 interface DockStateSnapshot {
@@ -45,6 +57,7 @@ interface DockController {
 }
 
 const noop = (): void => undefined
+const dockClient = new CodexHostClient()
 
 function isEditableEventTarget(event: KeyboardEvent): boolean {
   const path = event.composedPath?.() ?? [event.target]
@@ -129,6 +142,42 @@ function DockTriggerPill({
     session.active?.isBlank ?? false,
     dock.conversationPhase,
   )
+  const activeThreadId =
+    session.hasSessionApi && session.active && !session.active.isBlank && isThreadId(session.active.id)
+      ? session.active.id
+      : undefined
+  const activeRunning = session.active?.running ?? false
+  const prevRunningRef = useRef(activeRunning)
+  const runEpochRef = useRef(0)
+  if (prevRunningRef.current && !activeRunning) {
+    runEpochRef.current += 1
+  }
+  prevRunningRef.current = activeRunning
+  const runEpoch = runEpochRef.current
+  const readOccupancy = useCallback(() => getThreadOccupancy(activeThreadId), [activeThreadId])
+  const occupancy = useSyncExternalStore(subscribeThreadOccupancy, readOccupancy, readOccupancy)
+
+  useEffect(() => {
+    if (
+      !visible ||
+      dock.open ||
+      !pref.dockLiveBadge ||
+      !activeThreadId ||
+      (occupancy !== undefined && runEpoch === 0) ||
+      (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+    ) {
+      return
+    }
+    const controller = new AbortController()
+    void dockClient
+      .inspectUsage(activeThreadId, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) publishThreadUsage(activeThreadId, usageOf(value))
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [visible, dock.open, pref.dockLiveBadge, activeThreadId, occupancy, runEpoch])
+
   useEffect(() => {
     if (!visible || dock.open) return
     controller.fulfillPendingFocus(buttonRef.current)
@@ -136,6 +185,23 @@ function DockTriggerPill({
 
   if (!visible) return null
   const t = translator(pref.active)
+  const tone =
+    occupancy && occupancy.percent >= 85
+      ? 'is-danger'
+      : occupancy && occupancy.percent >= 65
+        ? 'is-warn'
+        : 'is-normal'
+  const badgeDetail = occupancy
+    ? [
+        `${occupancy.percent.toFixed(1)}%`,
+        occupancy.used !== undefined && occupancy.capacity !== undefined
+          ? `${fmt(occupancy.used)}/${fmt(occupancy.capacity)}`
+          : null,
+        occupancy.totalCostUsd !== undefined ? formatUsd(occupancy.totalCostUsd) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
   return (
     <button
       ref={(element) => {
@@ -146,11 +212,21 @@ function DockTriggerPill({
       className={`ch-dock-trigger ${dock.open ? 'is-open' : ''}`}
       aria-haspopup="dialog"
       aria-expanded={dock.open}
-      title={t('inlineTriggerTitle')}
+      title={
+        badgeDetail
+          ? `${t('inlineTriggerTitle')} (${badgeDetail}) · ${t('overlayShortcutHint')}`
+          : `${t('inlineTriggerTitle')} · ${t('overlayShortcutHint')}`
+      }
       onClick={controller.toggle}
     >
       <Icon size={12} />
       <span>{t('inlineTrigger')}</span>
+      {occupancy && (
+        <span className={`ch-dock-badge ${tone}`}>
+          <i aria-hidden="true" />
+          {Math.round(occupancy.percent)}%
+        </span>
+      )}
     </button>
   )
 }
@@ -253,6 +329,7 @@ function ConversationOverlayLayer({
     dock.localSessionId !== undefined
       ? undefined
       : session.active?.title?.trim() || undefined
+  const overlayMode = pref.overlayMode === 'drawer' ? 'drawer' : 'full'
 
   return (
     <div className="ch-inline-layer" lang={pref.active}>
@@ -280,7 +357,7 @@ function ConversationOverlayLayer({
       {dock.open && (
         <div
           ref={overlayRef}
-          className="ch-inline-overlay"
+          className={`ch-inline-overlay ${overlayMode === 'drawer' ? 'is-drawer' : ''}`}
           role="dialog"
           aria-modal="false"
           aria-label={t('title')}
@@ -293,15 +370,48 @@ function ConversationOverlayLayer({
             density={pref.density}
             font={pref.font}
             headerLeading={
-              <button
-                ref={backButtonRef}
-                type="button"
-                className="ch-inline-back"
-                onClick={controller.close}
-              >
-                <span aria-hidden="true">←</span>
-                <span>{t('backToChat')}</span>
-              </button>
+              <div className="ch-inline-leading">
+                <button
+                  ref={backButtonRef}
+                  type="button"
+                  className="ch-inline-back"
+                  onClick={controller.close}
+                >
+                  <span aria-hidden="true">←</span>
+                  <span>{t('backToChat')}</span>
+                </button>
+                {preferences.selectOverlayMode && (
+                  <button
+                    type="button"
+                    className={`ch-overlay-mode-btn ${overlayMode === 'drawer' ? 'is-active' : ''}`}
+                    aria-pressed={overlayMode === 'drawer'}
+                    title={overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}
+                    onClick={() => {
+                      void preferences.selectOverlayMode?.(
+                        overlayMode === 'drawer' ? 'full' : 'drawer',
+                      )
+                    }}
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      aria-hidden="true"
+                    >
+                      <rect x="1.75" y="2.5" width="12.5" height="11" rx="2" />
+                      {overlayMode === 'drawer' ? (
+                        <path d="M5.5 8h5M8 5.5 10.5 8 8 10.5" strokeLinecap="round" strokeLinejoin="round" />
+                      ) : (
+                        <path d="M10 2.5v11" />
+                      )}
+                    </svg>
+                    <span>{overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}</span>
+                  </button>
+                )}
+              </div>
             }
             headerMeta={
               embedded && activeTitle ? (
@@ -344,6 +454,7 @@ export function createConversationDock({
   const extensionId = api.id ?? 'ch-context'
   let disposed = false
   let scheduled = false
+  let domFrameId: number | undefined
   let reconciling = false
   let dockTriggerEl: HTMLButtonElement | null = null
   let fabTriggerEl: HTMLButtonElement | null = null
@@ -616,8 +727,24 @@ export function createConversationDock({
 
   const scheduleReconcile = (): void => {
     if (scheduled || !isAlive()) return
+    if (domFrameId !== undefined) {
+      cancelAnimationFrame(domFrameId)
+      domFrameId = undefined
+    }
     scheduled = true
     queueMicrotask(reconcile)
+  }
+
+  const scheduleDomReconcile = (): void => {
+    if (scheduled || domFrameId !== undefined || !isAlive()) return
+    if (typeof requestAnimationFrame === 'function') {
+      domFrameId = requestAnimationFrame(() => {
+        domFrameId = undefined
+        reconcile()
+      })
+    } else {
+      scheduleReconcile()
+    }
   }
 
   const stopSession = sessionBridge.subscribe(() => {
@@ -653,9 +780,38 @@ export function createConversationDock({
           if (overlayMount) owned.add(overlayMount.container)
           if (dockMount) owned.add(dockMount.container)
           if (records.every((record) => isIrrelevantMutation(record, owned, extensionId))) return
-          scheduleReconcile()
+          scheduleDomReconcile()
         })
       : undefined
+
+  const onGlobalKeyDown = (event: KeyboardEvent): void => {
+    if (
+      !isAlive() ||
+      event.defaultPrevented ||
+      !event.altKey ||
+      !event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.code !== 'KeyI'
+    ) {
+      return
+    }
+    if (isEditableEventTarget(event)) return
+    const session = sessionBridge.getSnapshot()
+    if (
+      !triggerVisibility(
+        session.hasSessionApi,
+        session.active?.id,
+        session.active?.isBlank ?? false,
+        state.conversationPhase,
+      )
+    ) {
+      return
+    }
+    event.preventDefault()
+    controller.toggle()
+  }
+  document.addEventListener('keydown', onGlobalKeyDown)
 
   const observeTarget = document.body ?? document.documentElement
   if (observeTarget) {
@@ -674,6 +830,11 @@ export function createConversationDock({
     disposed = true
     pendingFocusReturn = false
     cancelFocusReturn()
+    if (domFrameId !== undefined) {
+      cancelAnimationFrame(domFrameId)
+      domFrameId = undefined
+    }
+    document.removeEventListener('keydown', onGlobalKeyDown)
     observer?.disconnect()
     stopSession()
     listeners.clear()

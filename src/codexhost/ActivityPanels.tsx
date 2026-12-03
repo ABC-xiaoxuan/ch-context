@@ -34,6 +34,13 @@ function MilestoneGlyph({ kind }: { kind: TimelineMilestoneKind }): ReactElement
       </svg>
     )
   }
+  if (kind === 'compaction') {
+    return (
+      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M4 3v4h4M12 13V9H8M4 7l3.5-3.5M12 9l-3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
   return (
     <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <path d="M3 11l4-4 3 3 4-5" strokeLinecap="round" strokeLinejoin="round" />

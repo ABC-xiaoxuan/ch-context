@@ -13,6 +13,7 @@ const paths = [
   'NOTICE',
   'THIRD_PARTY_NOTICES.md',
   'README.md',
+  'CHANGELOG.md',
 ].sort()
 const files = {}
 for (const path of paths) {

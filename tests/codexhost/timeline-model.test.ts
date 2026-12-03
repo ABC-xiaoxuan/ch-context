@@ -138,3 +138,16 @@ test('summarizeCharsByKind and buildTimelineModel handle empty windows', () => {
   assert.equal(empty.maxDelta, 0)
   assert.deepEqual(buildDnaRunsFromItems([]), [])
 })
+
+test('buildTimelineModel pins compaction events as compaction milestones', () => {
+  const model = buildTimelineModel(
+    [
+      item(1, 'user', 'start'),
+      item(2, 'event', '{}', { eventType: 'context/compaction', title: 'context/compaction' }),
+      item(3, 'assistant', 'done'),
+    ],
+    'step',
+  )
+  assert.equal(model.buckets[1]!.milestone?.kind, 'compaction')
+  assert.equal(model.buckets[1]!.milestone?.labelKey, 'milestoneCompaction')
+})

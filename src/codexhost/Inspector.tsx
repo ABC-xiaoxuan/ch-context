@@ -307,6 +307,8 @@ export function Inspector({
         error={history.error}
         hasMore={history.page?.hasMore ?? false}
         older={history.older}
+        appendOlder={history.appendOlder}
+        canAppendOlder={history.canAppendOlder}
         latest={history.latest}
         isOlder={history.isOlder}
         retry={retry}

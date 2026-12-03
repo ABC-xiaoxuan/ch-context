@@ -108,8 +108,66 @@ test('computeWindowDiagnostics flags repeated file access and failed commands ho
 test('computeWindowDiagnostics handles empty windows cleanly', () => {
   const diag = computeWindowDiagnostics([], null, [])
   assert.equal(diag.totalChars, 0)
+  assert.equal(diag.reasoningChars, 0)
   assert.deepEqual(diag.topRecords, [])
   assert.deepEqual(diag.repeatedFiles, [])
   assert.deepEqual(diag.failedCommands, [])
+  assert.deepEqual(diag.clippedToolOutputs, [])
+  assert.deepEqual(diag.errorLoops, [])
+  assert.deepEqual(diag.compactionEvents, [])
   assert.equal(diag.sampleDelta, null)
+})
+
+test('computeWindowDiagnostics detects error loops, clipped tool outputs, compaction events and reasoning chars', () => {
+  const items: HistoryItem[] = [
+    {
+      id: 'a1',
+      seq: 1,
+      kind: 'assistant',
+      title: 'assistant',
+      text: 'thinking\nanswer',
+      reasoningText: 'thinking',
+      reasoningChars: 8,
+    },
+    {
+      id: 'e1',
+      seq: 2,
+      kind: 'tool',
+      eventType: 'tool/result',
+      title: 'tool/result',
+      toolName: 'bash',
+      text: 'failed 1',
+      isError: true,
+    },
+    {
+      id: 'e2',
+      seq: 3,
+      kind: 'tool',
+      eventType: 'tool/result',
+      title: 'tool/result',
+      toolName: 'bash',
+      text: 'failed 2',
+      isError: true,
+      hostPreview: true,
+    },
+    {
+      id: 'c1',
+      seq: 4,
+      kind: 'event',
+      eventType: 'context/compaction',
+      title: 'context/compaction',
+      text: '{}',
+    },
+  ]
+  const diag = computeWindowDiagnostics(items, summarizeActivity(items), [])
+  assert.equal(diag.reasoningChars, 8)
+  assert.deepEqual(diag.errorLoops, [{ tool: 'bash', count: 2, recordIds: ['e1', 'e2'] }])
+  assert.deepEqual(
+    diag.clippedToolOutputs.map((entry) => entry.id),
+    ['e2'],
+  )
+  assert.deepEqual(
+    diag.compactionEvents.map((entry) => entry.id),
+    ['c1'],
+  )
 })

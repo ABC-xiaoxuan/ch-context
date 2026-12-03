@@ -15,11 +15,19 @@ export interface SessionPage {
   nextCursor: string | null
 }
 
+export interface NonTextBlockSummary {
+  type: string
+  count: number
+}
+
 export interface HistoryItem {
   id: string
   kind: 'user' | 'assistant' | 'tool' | 'event'
   title: string
   text: string
+  reasoningText?: string
+  reasoningChars?: number
+  nonTextBlocks?: NonTextBlockSummary[]
   time?: number
   seq: number
   eventType?: string
@@ -135,6 +143,9 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
   let kind: HistoryItem['kind'] = 'event'
   let title = type
   let text = ''
+  let reasoningText = ''
+  let reasoningChars = 0
+  const nonTextCounts = new Map<string, number>()
   let clipped = false
   let hostPreview = false
   let textTruncated = false
@@ -171,6 +182,13 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
     }
     text += next.slice(0, remaining)
   }
+  const appendReasoning = (part: string) => {
+    reasoningChars += part.length
+    const separator = reasoningText.length > 0 ? '\n' : ''
+    const remaining = MAX_TEXT - reasoningText.length
+    if (remaining <= 0) return
+    reasoningText += (separator + part).slice(0, remaining)
+  }
   if (type === 'user/message' || type === 'assistant/message' || type === 'tool/result') {
     kind = type === 'user/message' ? 'user' : type === 'assistant/message' ? 'assistant' : 'tool'
     const message = type === 'user/message' ? data : object(data.message, 'history message')
@@ -190,12 +208,17 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
     for (const value of message.content) {
       const block = object(value, 'history content block')
       const blockType = identity(block.type, 'history content type')
-      if (blockType === 'text' || blockType === 'reasoning') {
+      if (blockType === 'text') {
         append(string(block.text, 'history content text'))
+      } else if (blockType === 'reasoning') {
+        const part = string(block.text, 'history content text')
+        append(part)
+        appendReasoning(part)
       } else if (blockType === 'tool-call') {
         append(`${identity(block.name, 'tool name')}\n${string(block.arguments, 'tool arguments')}`)
       } else {
         contentUnavailable = true
+        nonTextCounts.set(blockType, (nonTextCounts.get(blockType) ?? 0) + 1)
       }
     }
   } else if (type === 'tool/call') {
@@ -209,11 +232,17 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
   } else {
     append(JSON.stringify(data))
   }
+  const nonTextBlocks =
+    nonTextCounts.size > 0
+      ? [...nonTextCounts.entries()].map(([blockType, count]) => ({ type: blockType, count }))
+      : undefined
   return {
     id: JSON.stringify([sessionId, seq]),
     kind,
     title,
     text,
+    ...(reasoningChars > 0 ? { reasoningText, reasoningChars } : {}),
+    ...(nonTextBlocks === undefined ? {} : { nonTextBlocks }),
     seq,
     eventType: type,
     ...(callId === undefined ? {} : { callId }),

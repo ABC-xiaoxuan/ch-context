@@ -7,16 +7,18 @@ import {
   type ReactElement,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { fmtTime } from '../client/format.ts'
+import { fmt, fmtTime } from '../client/format.ts'
 import type { HistoryItem } from './api.ts'
 import { RecordBadges, RecordNotices } from './components.tsx'
+import { extractRecordDiff } from './diff-view.ts'
+import { DiffViewer } from './DiffViewer.tsx'
 import type { Translate } from './i18n.ts'
 import { parseLosslessJson } from './json-view.ts'
 import { JsonViewer } from './JsonViewer.tsx'
 import { RichText } from './RichText.tsx'
 import { findTextMatches, type TextMatch } from './treemap.ts'
 
-type ViewMode = 'rich' | 'raw' | 'json'
+type ViewMode = 'rich' | 'raw' | 'json' | 'diff'
 
 function lineCountOf(text: string): number {
   if (!text) return 0
@@ -75,8 +77,15 @@ export function InlineRecordDetail({
   onFocus: (id: string) => void
   t: Translate
 }): ReactElement {
-  const [viewMode, setViewMode] = useState<ViewMode>(
-    item.kind === 'user' || item.kind === 'assistant' ? 'rich' : 'raw',
+  const source = item.arguments ?? item.text
+  const parsedDiff = useMemo(() => extractRecordDiff(item), [item])
+  const parsedJson = useMemo(() => parseLosslessJson(source), [source])
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    item.kind === 'user' || item.kind === 'assistant'
+      ? 'rich'
+      : item.eventType === 'tool/call' && extractRecordDiff(item) !== null
+        ? 'diff'
+        : 'raw',
   )
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle')
   const [findOpen, setFindOpen] = useState(false)
@@ -86,9 +95,12 @@ export function InlineRecordDetail({
   const sectionRef = useRef<HTMLElement>(null)
   const expandButtonRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
-  const source = item.arguments ?? item.text
-  const parsedJson = useMemo(() => parseLosslessJson(source), [source])
-  const effectiveMode: ViewMode = viewMode === 'json' && !parsedJson ? 'raw' : viewMode
+  const effectiveMode: ViewMode =
+    viewMode === 'diff' && !parsedDiff
+      ? 'raw'
+      : viewMode === 'json' && !parsedJson
+        ? 'raw'
+        : viewMode
   const matches = useMemo(
     () => (findOpen && findQuery.trim() ? findTextMatches(source, findQuery) : []),
     [findOpen, findQuery, source],
@@ -196,6 +208,21 @@ export function InlineRecordDetail({
       >
         {t('sourceText')}
       </button>
+      {parsedDiff && (
+        <button
+          type="button"
+          className={effectiveMode === 'diff' ? 'is-active' : ''}
+          aria-pressed={effectiveMode === 'diff'}
+          onClick={() => {
+            setViewMode('diff')
+            setFindOpen(false)
+            setFindQuery('')
+            setFindIndex(0)
+          }}
+        >
+          {t('diffView')}
+        </button>
+      )}
       {parsedJson && (
         <button
           type="button"
@@ -270,6 +297,7 @@ export function InlineRecordDetail({
 
   const renderBody = (): ReactElement => {
     if (item.text.length === 0 && !item.arguments) return <p className="ch-note">{t('blank')}</p>
+    if (effectiveMode === 'diff' && parsedDiff) return <DiffViewer diff={parsedDiff} t={t} />
     if (effectiveMode === 'rich') return <RichText text={item.text} t={t} />
     if (effectiveMode === 'json' && parsedJson) {
       return (
@@ -400,6 +428,37 @@ export function InlineRecordDetail({
         )}
       </div>
       <RecordNotices item={item} t={t} />
+      {item.nonTextBlocks && item.nonTextBlocks.length > 0 && (
+        <div className="ch-nontext-strip">
+          <span>{t('nonTextContent')}</span>
+          {item.nonTextBlocks.map((block) => (
+            <span key={block.type} className="ch-meta-tag">
+              {block.type} ×{block.count}
+            </span>
+          ))}
+        </div>
+      )}
+      {item.reasoningText && (
+        <details className="ch-reasoning-card">
+          <summary>
+            <span className="ch-reasoning-title">
+              <i className="ch-reasoning-chev" aria-hidden="true">
+                ▸
+              </i>
+              {t('reasoningBlock')}
+            </span>
+            <b>
+              {fmt(item.reasoningChars ?? item.reasoningText.length)} {t('charsUnit')}
+              {item.text.length > 0
+                ? ` · ${Math.min(100, Math.round(((item.reasoningChars ?? item.reasoningText.length) / item.text.length) * 100))}%`
+                : ''}
+            </b>
+          </summary>
+          <pre className="ch-source-text ch-reasoning-body">
+            <code>{item.reasoningText}</code>
+          </pre>
+        </details>
+      )}
       {callRecord && callArgs && (
         <div className="ch-ts-card">
           <div className="ch-ts-head">

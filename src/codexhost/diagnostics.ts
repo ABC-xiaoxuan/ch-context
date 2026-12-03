@@ -13,12 +13,59 @@ export interface VolumeHotspot {
   isError: boolean
 }
 
+export interface ErrorLoop {
+  tool: string
+  count: number
+  recordIds: string[]
+}
+
 export interface WindowDiagnostics {
   totalChars: number
+  reasoningChars: number
   topRecords: VolumeHotspot[]
   repeatedFiles: FileActivity[]
   failedCommands: CommandActivity[]
+  clippedToolOutputs: HistoryItem[]
+  errorLoops: ErrorLoop[]
+  compactionEvents: HistoryItem[]
   sampleDelta: { from: number; to: number; delta: number; count: number } | null
+}
+
+const COMPACTION_PATTERN = /\b(compact|compaction|compacted|summarize|summary|context[_/-]?trim)\b/i
+
+export function isCompactionEvent(item: HistoryItem): boolean {
+  if (item.kind !== 'event') return false
+  return COMPACTION_PATTERN.test(item.eventType ?? '') || COMPACTION_PATTERN.test(item.title)
+}
+
+function detectErrorLoops(items: readonly HistoryItem[]): ErrorLoop[] {
+  const loops: ErrorLoop[] = []
+  let activeTool: string | null = null
+  let activeIds: string[] = []
+  const flush = (): void => {
+    if (activeTool !== null && activeIds.length >= 2) {
+      loops.push({ tool: activeTool, count: activeIds.length, recordIds: [...activeIds] })
+    }
+    activeTool = null
+    activeIds = []
+  }
+  for (const item of items) {
+    if (item.eventType !== 'tool/result') continue
+    if (item.isError === true) {
+      const name = item.toolName ?? item.title
+      if (activeTool === name) {
+        activeIds.push(item.id)
+      } else {
+        flush()
+        activeTool = name
+        activeIds = [item.id]
+      }
+    } else {
+      flush()
+    }
+  }
+  flush()
+  return loops.sort((a, b) => b.count - a.count).slice(0, 3)
 }
 
 export function computeWindowDiagnostics(
@@ -27,11 +74,22 @@ export function computeWindowDiagnostics(
   samples: readonly Sample[],
 ): WindowDiagnostics {
   let totalChars = 0
+  let reasoningChars = 0
   const candidates: Array<{ item: HistoryItem; chars: number }> = []
+  const clippedToolOutputs: HistoryItem[] = []
+  const compactionEvents: HistoryItem[] = []
   for (const item of items) {
     const chars = item.text.length
     totalChars += chars
+    if (item.reasoningChars) reasoningChars += item.reasoningChars
     if (chars > 0) candidates.push({ item, chars })
+    if (
+      item.eventType === 'tool/result' &&
+      (item.hostPreview === true || item.textTruncated === true)
+    ) {
+      clippedToolOutputs.push(item)
+    }
+    if (isCompactionEvent(item)) compactionEvents.push(item)
   }
   candidates.sort((a, b) => b.chars - a.chars || b.item.seq - a.item.seq)
   const topRecords: VolumeHotspot[] = candidates.slice(0, 3).map(({ item, chars }) => ({
@@ -56,6 +114,7 @@ export function computeWindowDiagnostics(
     )
     .slice(0, 3)
   const failedCommands = (summary?.commands ?? []).filter((command) => command.isError === true)
+  const errorLoops = detectErrorLoops(items)
   const firstSample = samples[0]
   const lastSample = samples.at(-1)
   const sampleDelta =
@@ -69,9 +128,13 @@ export function computeWindowDiagnostics(
       : null
   return {
     totalChars,
+    reasoningChars,
     topRecords,
     repeatedFiles,
     failedCommands,
+    clippedToolOutputs: clippedToolOutputs.slice(0, 5),
+    errorLoops,
+    compactionEvents,
     sampleDelta,
   }
 }

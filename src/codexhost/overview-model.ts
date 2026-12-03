@@ -67,6 +67,20 @@ export function hasSessionRelation(row: SessionRow): boolean {
   return Boolean(row.origin === 'subagent' || row.forkParentId || row.treeParentId || row.parentId)
 }
 
+export type DateRangeKey = 'all' | 'today' | '7d' | '30d'
+
+export function matchesDateRange(
+  updatedAt: number | undefined,
+  range: DateRangeKey,
+  nowMs: number = Date.now(),
+): boolean {
+  if (range === 'all') return true
+  if (updatedAt === undefined || !Number.isFinite(updatedAt)) return false
+  if (range === 'today') return dateKeyOf(updatedAt) === dateKeyOf(nowMs)
+  const days = range === '7d' ? 7 : 30
+  return nowMs - updatedAt <= days * 24 * 60 * 60 * 1000
+}
+
 export function dateKeyOf(ms: number): string {
   const date = new Date(ms)
   const year = date.getFullYear()

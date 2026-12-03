@@ -105,3 +105,68 @@ test('diagnostic report includes lower-bound prefix when unpriced models exist',
   assert.equal(safeFileSlug('My Session / #1!', 'fallback'), 'my-session-1')
   assert.equal(safeFileSlug('!!!', 'abcdef123456'), 'abcdef123456')
 })
+
+test('diagnostic report includes reasoning volume, error loops, clipped outputs and compaction clues', () => {
+  const richItems: HistoryItem[] = [
+    {
+      id: '1',
+      seq: 1,
+      kind: 'assistant',
+      eventType: 'assistant/message',
+      title: 'assistant',
+      text: 'deep thoughts\nfinal reply',
+      reasoningText: 'deep thoughts',
+      reasoningChars: 13,
+    },
+    {
+      id: '2',
+      seq: 2,
+      kind: 'tool',
+      eventType: 'tool/result',
+      title: 'tool/result',
+      toolName: 'bash',
+      isError: true,
+      text: 'err 1',
+    },
+    {
+      id: '3',
+      seq: 3,
+      kind: 'tool',
+      eventType: 'tool/result',
+      title: 'tool/result',
+      toolName: 'bash',
+      isError: true,
+      hostPreview: true,
+      text: 'err 2',
+    },
+    {
+      id: '4',
+      seq: 4,
+      kind: 'event',
+      eventType: 'context/compaction',
+      title: 'context/compaction',
+      text: '{}',
+    },
+  ]
+  const input = {
+    threadId: 't-2',
+    title: 'Diagnostics check',
+    harness: 'codex',
+    exportedAt: 1763810000000,
+    usage: null,
+    summary: summarizeActivity(richItems),
+    items: richItems,
+    related: [],
+  }
+  const json = buildDiagnosticJson(input)
+  const loadedWindow = json.loadedWindow as Record<string, unknown>
+  assert.equal(loadedWindow.reasoningChars, 13)
+  assert.equal(loadedWindow.clippedToolOutputs, 1)
+  assert.equal(loadedWindow.compactionEvents, 1)
+  assert.deepEqual(loadedWindow.errorLoops, [{ tool: 'bash', count: 2 }])
+  const mdZh = buildDiagnosticMarkdown(input, 'zh-CN')
+  assert.match(mdZh, /推理字符/)
+  assert.match(mdZh, /连续报错循环: bash ×2/)
+  assert.match(mdZh, /超大截断输出: 1/)
+  assert.match(mdZh, /上下文压缩事件: 1/)
+})

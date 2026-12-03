@@ -107,6 +107,9 @@
 .ch-ms-pin.is-error {
   --ch-ms-c: var(--ch-danger);
 }
+.ch-ms-pin.is-compaction {
+  --ch-ms-c: var(--ch-purple);
+}
 .ch-ms-head {
   position: absolute;
   top: 0;

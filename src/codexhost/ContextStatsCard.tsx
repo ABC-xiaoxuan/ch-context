@@ -292,16 +292,73 @@ export const ContextStatsCard = memo(function ContextStatsCard({
               <span>{t('relatedSessionsLabel')}</span>
               <b>{related.length}</b>
             </button>
+            {diagnostics.reasoningChars > 0 && (
+              <button
+                type="button"
+                className="ch-ledger-kv-row"
+                onClick={() => onJumpBrowser('messages')}
+              >
+                <span>{t('reasoningVolume')}</span>
+                <b>
+                  {fmt(diagnostics.reasoningChars)} {t('charsUnit')}
+                </b>
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {(diagnostics.repeatedFiles.length > 0 || diagnostics.failedCommands.length > 0) && (
+      {(diagnostics.repeatedFiles.length > 0 ||
+        diagnostics.failedCommands.length > 0 ||
+        diagnostics.errorLoops.length > 0 ||
+        diagnostics.clippedToolOutputs.length > 0 ||
+        diagnostics.compactionEvents.length > 0) && (
         <div className="ch-clues-row">
+          {diagnostics.errorLoops.map((loop, idx) => (
+            <button
+              key={`${loop.tool}-${idx}`}
+              type="button"
+              className="ch-clue-pill is-err"
+              onClick={() => {
+                if (loop.recordIds[0]) onFocusRecord(loop.recordIds[0])
+              }}
+            >
+              <span>
+                {t('errorLoopAlert')}: {loop.tool}
+              </span>
+              <b>×{loop.count}</b>
+            </button>
+          ))}
           {diagnostics.failedCommands.length > 0 && (
             <button type="button" className="ch-clue-pill is-err" onClick={onJumpCommands}>
               <span>{t('failedCommandsAlert')}</span>
               <b>×{diagnostics.failedCommands.length}</b>
+            </button>
+          )}
+          {diagnostics.clippedToolOutputs.length > 0 && (
+            <button
+              type="button"
+              className="ch-clue-pill is-warn"
+              onClick={() => {
+                const target = diagnostics.clippedToolOutputs[0]
+                if (target) onFocusRecord(target.id)
+              }}
+            >
+              <span>{t('clippedOutputAlert')}</span>
+              <b>×{diagnostics.clippedToolOutputs.length}</b>
+            </button>
+          )}
+          {diagnostics.compactionEvents.length > 0 && (
+            <button
+              type="button"
+              className="ch-clue-pill is-info"
+              onClick={() => {
+                const target = diagnostics.compactionEvents[0]
+                if (target) onFocusRecord(target.id)
+              }}
+            >
+              <span>{t('compactionAlert')}</span>
+              <b>×{diagnostics.compactionEvents.length}</b>
             </button>
           )}
           {diagnostics.repeatedFiles.map((file) => {

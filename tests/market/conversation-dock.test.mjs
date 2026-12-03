@@ -512,10 +512,26 @@ test('native market in-conversation dock and fallback overlay', async (t) => {
           }, THREAD_A)
           await dockTrigger.click()
           await page.locator('.ch-inline-overlay .ch-inline-back').waitFor()
+          await page.locator('.ch-inline-overlay .ch-overlay-mode-btn').click()
+          await page.locator('.ch-inline-overlay.is-drawer').waitFor()
+          await page.locator('.ch-inline-overlay .ch-overlay-mode-btn').click()
+          await page.waitForFunction(() => {
+            const host = document.querySelector(
+              '[data-cx-region="conversation"] > [data-cx-web-ext-mount="ch-context"] [data-ch-context-host]',
+            )
+            const overlay = host?.shadowRoot?.querySelector('.ch-inline-overlay')
+            return overlay !== null && !overlay.classList.contains('is-drawer')
+          })
           await page.keyboard.press('Escape')
           assert.equal(await page.locator('.ch-inline-overlay').count(), 0)
+          await page.locator('[data-cx-region="composer-dock"] .ch-dock-badge').waitFor()
+          assert.equal(
+            await page.locator('[data-cx-region="composer-dock"] .ch-dock-badge').textContent(),
+            '38%',
+          )
 
-          await dockTrigger.click()
+          await page.keyboard.press('Alt+Shift+KeyI')
+          await page.locator('.ch-inline-overlay .ch-inline-back').waitFor()
           await page.locator('.ch-inline-overlay .ch-inline-back').click()
           assert.equal(await page.locator('.ch-inline-overlay').count(), 0)
 

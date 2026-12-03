@@ -3,6 +3,11 @@ import { CodexHostClient, type HistoryPage, type SessionPage, type SessionRow } 
 import { BoundedLruCache, createBatchQueue, SessionUsageCache } from './cache.ts'
 import { appendSample, isThreadId, recordOf, usageOf, type Sample, type Usage } from './model.ts'
 import { observeUsageChanges } from './realtime.ts'
+import {
+  loadPersistedSamples,
+  publishThreadUsage,
+  savePersistedSamples,
+} from './sample-store.ts'
 
 export interface Observable<T> {
   getSnapshot(): T
@@ -138,30 +143,36 @@ export function useUsage(
   if (source.current.id !== id || source.current.projection !== projection) {
     source.current = { id, projection, generation: source.current.generation + 1 }
   }
-  const [state, setState] = useState<UsageState>({
+  const [state, setState] = useState<UsageState>(() => ({
     id,
     usage: null,
     loading: Boolean(id && enabled),
     error: null,
     connected: true,
-    samples: [],
+    samples: loadPersistedSamples(id),
     updatedAt: null,
     snapshotSequence: 0,
-  })
+  }))
   useEffect(() => {
     if (!enabled || projection === undefined || !id) return
     const usage = usageOf(projection)
     const time = Date.now()
-    setState((previous) => ({
-      id,
-      usage,
-      loading: false,
-      error: null,
-      connected: true,
-      samples: appendSample(previous.id === id ? previous.samples : [], usage, time),
-      updatedAt: time,
-      snapshotSequence: (previous.id === id ? previous.snapshotSequence : 0) + 1,
-    }))
+    publishThreadUsage(id, usage)
+    setState((previous) => {
+      const base = previous.id === id ? previous.samples : loadPersistedSamples(id)
+      const samples = appendSample(base, usage, time)
+      savePersistedSamples(id, samples)
+      return {
+        id,
+        usage,
+        loading: false,
+        error: null,
+        connected: true,
+        samples,
+        updatedAt: time,
+        snapshotSequence: (previous.id === id ? previous.snapshotSequence : 0) + 1,
+      }
+    })
   }, [id, projection, enabled])
   useEffect(() => {
     if (!enabled || !id) return
@@ -186,20 +197,23 @@ export function useUsage(
         if (!current()) return
         const usage = usageOf(value)
         const time = Date.now()
-        setState((previous) =>
-          current()
-            ? {
-                id,
-                usage,
-                loading: false,
-                error: null,
-                connected: true,
-                samples: appendSample(previous.id === id ? previous.samples : [], usage, time),
-                updatedAt: time,
-                snapshotSequence: (previous.id === id ? previous.snapshotSequence : 0) + 1,
-              }
-            : previous,
-        )
+        publishThreadUsage(id, usage)
+        setState((previous) => {
+          if (!current()) return previous
+          const base = previous.id === id ? previous.samples : loadPersistedSamples(id)
+          const samples = appendSample(base, usage, time)
+          savePersistedSamples(id, samples)
+          return {
+            id,
+            usage,
+            loading: false,
+            error: null,
+            connected: true,
+            samples,
+            updatedAt: time,
+            snapshotSequence: (previous.id === id ? previous.snapshotSequence : 0) + 1,
+          }
+        })
       } catch (error) {
         if (current())
           setState((previous) =>
@@ -258,7 +272,7 @@ export function useUsage(
               loading: Boolean(id),
               error: null,
               connected: true,
-              samples: [],
+              samples: loadPersistedSamples(id),
               updatedAt: null,
               snapshotSequence: 0,
             },
@@ -305,6 +319,8 @@ export function useUsage(
       }
 }
 
+const MAX_CUMULATIVE_ITEMS = 600
+
 export function useHistory(
   id: string | undefined,
   revision: number,
@@ -315,6 +331,8 @@ export function useHistory(
   loading: boolean
   error: string | null
   older: () => void
+  appendOlder: () => void
+  canAppendOlder: boolean
   latest: () => void
   isOlder: boolean
 } {
@@ -325,6 +343,7 @@ export function useHistory(
     generation: number
     before: number
     through: number
+    mode: 'replace' | 'append'
   } | null>(null)
   const before =
     historyWindow &&
@@ -333,6 +352,7 @@ export function useHistory(
       ? historyWindow.before
       : undefined
   const through = before !== undefined ? historyWindow?.through : undefined
+  const windowMode = before !== undefined ? (historyWindow?.mode ?? 'replace') : 'replace'
   const liveRevision = before === undefined ? usageSequence : null
   const [state, setState] = useState<{
     id?: string
@@ -370,7 +390,37 @@ export function useHistory(
         if (before === undefined) {
           settledLatestRef.current = { id, revision, throughSeq: page.throughSeq }
         }
-        setState({ id, page, loading: false, error: null })
+        setState((previous) => {
+          if (windowMode === 'append' && previous.id === id && previous.page) {
+            const seen = new Set<number>()
+            const merged = [...page.items, ...previous.page.items]
+              .filter((item) => {
+                if (seen.has(item.seq)) return false
+                seen.add(item.seq)
+                return true
+              })
+              .sort((a, b) => a.seq - b.seq)
+            const truncated = merged.length > MAX_CUMULATIVE_ITEMS
+            const bounded = truncated ? merged.slice(-MAX_CUMULATIVE_ITEMS) : merged
+            const first = bounded[0]
+            return {
+              id,
+              page: {
+                items: bounded,
+                ...(first === undefined ? {} : { beforeSeq: first.seq }),
+                hasMore: (page.hasMore || truncated) && Boolean(first && first.seq > 0),
+                throughSeq: Math.max(previous.page.throughSeq, page.throughSeq),
+                ...(page.clipped || previous.page.clipped || truncated ? { clipped: true } : {}),
+                ...(page.contentUnavailable || previous.page.contentUnavailable
+                  ? { contentUnavailable: true }
+                  : {}),
+              },
+              loading: false,
+              error: null,
+            }
+          }
+          return { id, page, loading: false, error: null }
+        })
         if (
           before === undefined &&
           liveAtStart !== null &&
@@ -394,7 +444,7 @@ export function useHistory(
       controller.abort()
       explicitInFlightRef.current = false
     }
-  }, [id, before, through, revision, enabled])
+  }, [id, before, through, windowMode, revision, enabled])
   useEffect(() => {
     if (!enabled || !id || before !== undefined || liveRevision === null) return
     if (explicitInFlightRef.current) return
@@ -452,6 +502,8 @@ export function useHistory(
   const latest = useCallback(() => setWindow(null), [])
   const beforeSeq = current.page?.beforeSeq
   const throughSeq = current.page?.throughSeq
+  const itemCount = current.page?.items.length ?? 0
+  const hasMore = current.page?.hasMore ?? false
   const older = useCallback(() => {
     if (id && beforeSeq !== undefined && throughSeq !== undefined)
       setWindow({
@@ -459,13 +511,31 @@ export function useHistory(
         generation: scope.current.generation,
         before: beforeSeq,
         through: throughSeq,
+        mode: 'replace',
       })
   }, [id, beforeSeq, throughSeq])
+  const appendOlder = useCallback(() => {
+    if (
+      id &&
+      beforeSeq !== undefined &&
+      throughSeq !== undefined &&
+      itemCount < MAX_CUMULATIVE_ITEMS
+    )
+      setWindow({
+        id,
+        generation: scope.current.generation,
+        before: beforeSeq,
+        through: throughSeq,
+        mode: 'append',
+      })
+  }, [id, beforeSeq, throughSeq, itemCount])
   return {
     ...current,
     latest,
     isOlder: before !== undefined,
     older,
+    appendOlder,
+    canAppendOlder: hasMore && itemCount < MAX_CUMULATIVE_ITEMS,
   }
 }
 
@@ -486,7 +556,7 @@ export function useOverviewUsage(
     () =>
       rows
         .filter((row) => isThreadId(row.id))
-        .slice(0, 50)
+        .slice(0, 150)
         .map((row) => ({ id: row.id, stamp: row.updatedAt })),
     [rows],
   )

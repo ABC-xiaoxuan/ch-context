@@ -1,13 +1,14 @@
 import type { HistoryItem } from './api.ts'
+import { isCompactionEvent } from './diagnostics.ts'
 import { eventX } from './event-geometry.ts'
 
 export type TimelineGranularity = 'step' | 'turn'
 export type TimelineScaleMode = 'total' | 'delta'
-export type TimelineMilestoneKind = 'spike' | 'error'
+export type TimelineMilestoneKind = 'spike' | 'error' | 'compaction'
 
 export interface TimelineMilestone {
   kind: TimelineMilestoneKind
-  labelKey: 'milestoneSpike' | 'milestoneError'
+  labelKey: 'milestoneSpike' | 'milestoneError' | 'milestoneCompaction'
   detail: string
   count: number
   targetId: string
@@ -324,6 +325,23 @@ export function buildTimelineModel(
       seq: entry.target.seq,
     }
     milestoneIndices.push(entry.bucket.index)
+  }
+
+  for (const bucket of buckets) {
+    if (bucket.milestone) continue
+    const slice = items.slice(bucket.startIndex, bucket.endIndex + 1)
+    const compactions = slice.filter(isCompactionEvent)
+    if (compactions.length > 0) {
+      bucket.milestone = {
+        kind: 'compaction',
+        labelKey: 'milestoneCompaction',
+        detail: compactions[0].eventType ?? compactions[0].title,
+        count: compactions.length,
+        targetId: compactions[0].id,
+        seq: compactions[0].seq,
+      }
+      milestoneIndices.push(bucket.index)
+    }
   }
 
   if (

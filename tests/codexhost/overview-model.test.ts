@@ -6,6 +6,7 @@ import {
   aggregateOverview,
   buildDateHeatmap,
   dateKeyOf,
+  matchesDateRange,
 } from '../../src/codexhost/overview-model.ts'
 
 test('buildDateHeatmap groups loaded session updatedAt timestamps into calendar weeks', () => {
@@ -126,4 +127,20 @@ test('buildDateHeatmap anchors older pages to their latest session and scales vi
   const match = map.weeks.flatMap((w) => w.days).find((d) => d.dateKey === dateKeyOf(oldDay))
   assert.equal(match?.count, 1)
   assert.equal(match?.level, 4)
+})
+
+test('matchesDateRange filters timestamps by all, today, 7d and 30d windows', () => {
+  const now = new Date(2026, 11, 3, 12, 0, 0).getTime()
+  const sameDay = new Date(2026, 11, 3, 8, 30, 0).getTime()
+  const threeDaysAgo = now - 3 * 24 * 60 * 60 * 1000
+  const twentyDaysAgo = now - 20 * 24 * 60 * 60 * 1000
+  const fortyDaysAgo = now - 40 * 24 * 60 * 60 * 1000
+  assert.equal(matchesDateRange(undefined, 'all', now), true)
+  assert.equal(matchesDateRange(undefined, 'today', now), false)
+  assert.equal(matchesDateRange(sameDay, 'today', now), true)
+  assert.equal(matchesDateRange(threeDaysAgo, 'today', now), false)
+  assert.equal(matchesDateRange(threeDaysAgo, '7d', now), true)
+  assert.equal(matchesDateRange(twentyDaysAgo, '7d', now), false)
+  assert.equal(matchesDateRange(twentyDaysAgo, '30d', now), true)
+  assert.equal(matchesDateRange(fortyDaysAgo, '30d', now), false)
 })

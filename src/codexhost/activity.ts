@@ -59,14 +59,34 @@ const WRITE_TOOLS = new Set([
   'Write',
   'write_file',
   'writeFile',
+  'create_file',
+  'createFile',
+  'delete_file',
+  'deleteFile',
   'edit',
   'Edit',
   'edit_file',
   'editFile',
   'multi_edit',
   'MultiEdit',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'notebook_edit',
+  'NotebookEdit',
 ])
-const SEARCH_TOOLS = new Set(['grep', 'Grep', 'glob', 'Glob', 'search_files', 'searchFiles'])
+const SEARCH_TOOLS = new Set([
+  'grep',
+  'Grep',
+  'grep_search',
+  'glob',
+  'Glob',
+  'search_files',
+  'searchFiles',
+  'find_by_name',
+  'list_dir',
+  'listDir',
+  'LS',
+])
 const EDITOR_TOOLS = new Set(['str_replace_editor', 'str_replace_based_edit_tool'])
 const EDITOR_WRITES = new Set(['str_replace', 'insert', 'create', 'undo_edit'])
 

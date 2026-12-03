@@ -142,6 +142,8 @@ export const RecordBrowser = memo(function RecordBrowser({
   error,
   hasMore,
   older,
+  appendOlder,
+  canAppendOlder = false,
   latest,
   isOlder,
   retry,
@@ -168,6 +170,8 @@ export const RecordBrowser = memo(function RecordBrowser({
   error: string | null
   hasMore: boolean
   older: () => void
+  appendOlder?: () => void
+  canAppendOlder?: boolean
   latest: () => void
   isOlder: boolean
   retry: () => void
@@ -713,6 +717,16 @@ export const RecordBrowser = memo(function RecordBrowser({
           {isOlder && (
             <button type="button" className="ch-mini-button" disabled={loading} onClick={latest}>
               {t('latestWindow')}
+            </button>
+          )}
+          {hasMore && appendOlder && canAppendOlder && (
+            <button
+              type="button"
+              className="ch-mini-button"
+              disabled={loading}
+              onClick={appendOlder}
+            >
+              {t('appendOlder')}
             </button>
           )}
           {hasMore && (

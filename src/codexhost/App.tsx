@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { summarizeActivity } from './activity.ts'
-import type { HistoryItem, SessionRow } from './api.ts'
+import { CodexHostClient, type HistoryItem, type SessionRow } from './api.ts'
 import { Icon } from './components.tsx'
 import { Inspector } from './Inspector.tsx'
 import { Overview } from './Overview.tsx'
@@ -28,6 +28,8 @@ import { acquireBundledFonts } from './fonts.ts'
 
 const EMPTY_ROWS: readonly SessionRow[] = []
 const EMPTY_ITEMS: readonly HistoryItem[] = []
+const overviewClient = new CodexHostClient()
+const MAX_MERGED_SESSIONS = 150
 
 export type PaletteTheme = 'crisp' | 'graphite' | 'paper' | 'slate'
 export type DensityMode = 'comfortable' | 'compact'
@@ -75,13 +77,37 @@ export function App({
   const [revision, setRevision] = useState(0)
   const [cursors, setCursors] = useState<(string | null)[]>([null])
   const [pageIndex, setPageIndex] = useState(0)
+  const [extraRows, setExtraRows] = useState<SessionRow[]>([])
+  const [extraCursor, setExtraCursor] = useState<string | null | undefined>(undefined)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const loadMoreAbortRef = useRef<AbortController | null>(null)
   const [query, setQuery] = useState('')
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle')
   const [exportStatus, setExportStatus] = useState<'idle' | 'copied' | 'downloaded' | 'failed'>(
     'idle',
   )
   const list = useSessions(cursors[pageIndex] ?? null, revision)
-  const listRows = list.page?.items ?? EMPTY_ROWS
+  useEffect(() => {
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
+    setExtraRows([])
+    setExtraCursor(undefined)
+    setLoadingMore(false)
+  }, [pageIndex, revision])
+  useEffect(() => () => loadMoreAbortRef.current?.abort(), [])
+  const listRows = useMemo(() => {
+    const base = list.page?.items ?? EMPTY_ROWS
+    if (extraRows.length === 0) return base
+    const seen = new Set(base.map((item) => item.id))
+    const merged = [...base]
+    for (const item of extraRows) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        merged.push(item)
+      }
+    }
+    return merged
+  }, [list.page?.items, extraRows])
   const overviewEnabled = !embedded && activeView === 'overview'
   const inspectorEnabled = activeView === 'inspector'
   const overviewUsage = useOverviewUsage(listRows, overviewEnabled, revision)
@@ -126,12 +152,31 @@ export function App({
     [embedded, ctx],
   )
   const onPrevPage = useCallback(() => setPageIndex((value) => Math.max(0, value - 1)), [])
-  const nextCursor = list.page?.nextCursor ?? null
+  const nextCursor = extraCursor !== undefined ? extraCursor : (list.page?.nextCursor ?? null)
   const onNextPage = useCallback(() => {
-    if (!nextCursor) return
-    setCursors((values) => [...values.slice(0, pageIndex + 1), nextCursor])
+    const baseNext = list.page?.nextCursor ?? null
+    if (!baseNext) return
+    setCursors((values) => [...values.slice(0, pageIndex + 1), baseNext])
     setPageIndex((value) => value + 1)
-  }, [nextCursor, pageIndex])
+  }, [list.page?.nextCursor, pageIndex])
+  const onLoadMore = useCallback(() => {
+    if (!nextCursor || loadingMore || listRows.length >= MAX_MERGED_SESSIONS) return
+    loadMoreAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadMoreAbortRef.current = controller
+    setLoadingMore(true)
+    void overviewClient
+      .listSessions(nextCursor, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return
+        setExtraRows((previous) => [...previous, ...page.items].slice(0, MAX_MERGED_SESSIONS))
+        setExtraCursor(page.nextCursor)
+        setLoadingMore(false)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadingMore(false)
+      })
+  }, [nextCursor, loadingMore, listRows.length])
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(
@@ -473,6 +518,8 @@ export function App({
             locale={locale}
             onPrev={onPrevPage}
             onNext={onNextPage}
+            onLoadMore={listRows.length < MAX_MERGED_SESSIONS ? onLoadMore : undefined}
+            loadingMore={loadingMore}
             onSelect={select}
             onRetry={refresh}
             t={t}

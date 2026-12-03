@@ -1,6 +1,7 @@
 import { fmt, fmtDuration } from '../client/format.ts'
 import { commandProgram, type ActivitySummary } from './activity.ts'
 import type { HistoryItem } from './api.ts'
+import { computeWindowDiagnostics } from './diagnostics.ts'
 import { formatCredits, formatUsd } from './format.ts'
 import { occupancyOf, type Usage } from './model.ts'
 import type { RelatedSession } from './relationships.ts'
@@ -31,6 +32,7 @@ export function countTurns(items: readonly HistoryItem[]): number {
 
 export function buildDiagnosticJson(input: DiagnosticReportInput): Record<string, unknown> {
   const occupancy = occupancyOf(input.usage)
+  const diagnostics = computeWindowDiagnostics(input.items, input.summary, [])
   const programs = new Map<string, number>()
   for (const command of input.summary?.commands ?? []) {
     const prog = commandProgram(command.command)
@@ -63,6 +65,13 @@ export function buildDiagnosticJson(input: DiagnosticReportInput): Record<string
           toolResults: input.summary.toolResults,
           events: input.summary.events,
           errors: input.items.filter((item) => item.isError === true).length,
+          reasoningChars: diagnostics.reasoningChars,
+          clippedToolOutputs: diagnostics.clippedToolOutputs.length,
+          compactionEvents: diagnostics.compactionEvents.length,
+          errorLoops: diagnostics.errorLoops.map((loop) => ({
+            tool: loop.tool,
+            count: loop.count,
+          })),
           tools: input.summary.tools.map((tool) => ({
             name: tool.name,
             count: tool.count,
@@ -107,6 +116,7 @@ export function buildDiagnosticMarkdown(input: DiagnosticReportInput, locale: st
   const occupancy = occupancyOf(input.usage)
   const usage = input.usage
   const summary = input.summary
+  const diagnostics = computeWindowDiagnostics(input.items, summary, [])
   const errors = input.items.filter((item) => item.isError === true).length
   const lowerBound = (usage?.unpricedModels?.length ?? 0) > 0
   const ttft = usage?.latestRequestTimeToFirstOutputMs ?? usage?.timeToFirstOutputMs
@@ -141,6 +151,35 @@ export function buildDiagnosticMarkdown(input: DiagnosticReportInput, locale: st
       '',
       `- ${isZh ? '轮次' : 'Turns'}: ${countTurns(input.items)} · ${isZh ? '记录数' : 'Records'}: ${summary.records} · ${isZh ? '用户' : 'User'}: ${summary.userMessages} · ${isZh ? '助手' : 'Assistant'}: ${summary.assistantMessages} · ${isZh ? '工具调用' : 'Tool calls'}: ${summary.toolCalls} · ${isZh ? '事件' : 'Events'}: ${summary.events} · ${isZh ? '错误' : 'Errors'}: ${errors}`,
     )
+    if (
+      diagnostics.reasoningChars > 0 ||
+      diagnostics.errorLoops.length > 0 ||
+      diagnostics.clippedToolOutputs.length > 0 ||
+      diagnostics.compactionEvents.length > 0
+    ) {
+      const clues: string[] = []
+      if (diagnostics.reasoningChars > 0) {
+        clues.push(
+          `${isZh ? '推理字符' : 'Reasoning chars'}: ${fmt(diagnostics.reasoningChars)}`,
+        )
+      }
+      if (diagnostics.errorLoops.length > 0) {
+        clues.push(
+          `${isZh ? '连续报错循环' : 'Error loops'}: ${diagnostics.errorLoops.map((loop) => `${loop.tool} ×${loop.count}`).join(', ')}`,
+        )
+      }
+      if (diagnostics.clippedToolOutputs.length > 0) {
+        clues.push(
+          `${isZh ? '超大截断输出' : 'Clipped tool outputs'}: ${diagnostics.clippedToolOutputs.length}`,
+        )
+      }
+      if (diagnostics.compactionEvents.length > 0) {
+        clues.push(
+          `${isZh ? '上下文压缩事件' : 'Compaction events'}: ${diagnostics.compactionEvents.length}`,
+        )
+      }
+      lines.push(`- ${clues.join(' · ')}`)
+    }
     if (summary.files.length > 0) {
       lines.push(
         '',

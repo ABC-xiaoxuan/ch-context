@@ -798,8 +798,10 @@ button.ch-l-chip:hover {
 }
 .ch-context .lc-donut-center span {
   color: var(--ch-muted);
-  max-width: 74px;
-  line-height: 1.2;
+  max-width: 60px;
+  font-size: 9px !important;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
 }
 .ch-context .lc-donut-seg {
   transition: stroke 0.15s, opacity 0.15s;

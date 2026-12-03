@@ -9,6 +9,7 @@ import type { JsonObject, WebExtensionApi } from './types.ts'
 
 type Language = 'auto' | 'en' | 'zh'
 type Locale = 'en' | 'zh-CN'
+type OverlayMode = 'full' | 'drawer'
 type StorageStatus = 'loading' | 'ready' | 'saving' | 'saved' | 'unavailable'
 type StatusScope = 'language' | 'appearance'
 
@@ -18,6 +19,8 @@ interface PreferencesSnapshot {
   palette: PaletteTheme
   density: DensityMode
   font: FontPreset
+  overlayMode: OverlayMode
+  dockLiveBadge: boolean
   status: StorageStatus
   statusScope: StatusScope
 }
@@ -29,6 +32,8 @@ interface PreferencesStore {
   selectPalette(palette: PaletteTheme): Promise<void>
   selectDensity(density: DensityMode): Promise<void>
   selectFont(font: FontPreset): Promise<void>
+  selectOverlayMode(mode: OverlayMode): Promise<void>
+  selectDockLiveBadge(enabled: boolean): Promise<void>
   dispose(): void
 }
 
@@ -61,6 +66,14 @@ function fontOf(values: JsonObject): FontPreset {
   return values.font === 'mono-metrics' || values.font === 'system' ? values.font : 'modern'
 }
 
+function overlayModeOf(values: JsonObject): OverlayMode {
+  return values.overlayMode === 'drawer' ? 'drawer' : 'full'
+}
+
+function dockLiveBadgeOf(values: JsonObject): boolean {
+  return values.dockLiveBadge === true
+}
+
 function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
   let disposed = false
   let revision = 0
@@ -71,6 +84,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
     palette: 'crisp',
     density: 'comfortable',
     font: 'modern',
+    overlayMode: 'full',
+    dockLiveBadge: false,
     status: 'loading',
     statusScope: 'language',
   }
@@ -81,6 +96,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
     palette: PaletteTheme,
     density: DensityMode,
     font: FontPreset,
+    overlayMode: OverlayMode,
+    dockLiveBadge: boolean,
     status: StorageStatus,
     statusScope: StatusScope = snapshot.statusScope,
   ): void => {
@@ -92,11 +109,23 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
       snapshot.palette === palette &&
       snapshot.density === density &&
       snapshot.font === font &&
+      snapshot.overlayMode === overlayMode &&
+      snapshot.dockLiveBadge === dockLiveBadge &&
       snapshot.status === status &&
       snapshot.statusScope === statusScope
     )
       return
-    snapshot = { language, active: locale, palette, density, font, status, statusScope }
+    snapshot = {
+      language,
+      active: locale,
+      palette,
+      density,
+      font,
+      overlayMode,
+      dockLiveBadge,
+      status,
+      statusScope,
+    }
     for (const listener of listeners) listener()
   }
   const refreshAutomaticLocale = (): void => {
@@ -106,6 +135,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
         snapshot.palette,
         snapshot.density,
         snapshot.font,
+        snapshot.overlayMode,
+        snapshot.dockLiveBadge,
         snapshot.status,
         snapshot.statusScope,
       )
@@ -122,6 +153,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
           paletteOf(values),
           densityOf(values),
           fontOf(values),
+          overlayModeOf(values),
+          dockLiveBadgeOf(values),
           'ready',
           'language',
         )
@@ -133,6 +166,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
       snapshot.palette,
       snapshot.density,
       snapshot.font,
+      snapshot.overlayMode,
+      snapshot.dockLiveBadge,
       'unavailable',
       'language',
     )
@@ -147,6 +182,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
           paletteOf(values),
           densityOf(values),
           fontOf(values),
+          overlayModeOf(values),
+          dockLiveBadgeOf(values),
           'ready',
           'language',
         )
@@ -157,6 +194,8 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
           snapshot.palette,
           snapshot.density,
           snapshot.font,
+          snapshot.overlayMode,
+          snapshot.dockLiveBadge,
           'unavailable',
           'language',
         )
@@ -174,13 +213,24 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
     nextPalette: PaletteTheme,
     nextDensity: DensityMode,
     nextFont: FontPreset,
+    nextOverlayMode: OverlayMode,
+    nextDockLiveBadge: boolean,
     patch: JsonObject,
     scope: StatusScope,
   ): Promise<void> => {
     if (!active() || snapshot.status === 'loading' || snapshot.status === 'saving') return
     revision += 1
     const pendingPatch: JsonObject = { ...dirty, ...patch }
-    update(nextLanguage, nextPalette, nextDensity, nextFont, 'saving', scope)
+    update(
+      nextLanguage,
+      nextPalette,
+      nextDensity,
+      nextFont,
+      nextOverlayMode,
+      nextDockLiveBadge,
+      'saving',
+      scope,
+    )
     try {
       const values = await api.storage.get()
       if (!active()) return
@@ -192,12 +242,23 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
         paletteOf(merged),
         densityOf(merged),
         fontOf(merged),
+        overlayModeOf(merged),
+        dockLiveBadgeOf(merged),
         'saved',
         scope,
       )
     } catch {
       dirty = pendingPatch
-      update(nextLanguage, nextPalette, nextDensity, nextFont, 'unavailable', scope)
+      update(
+        nextLanguage,
+        nextPalette,
+        nextDensity,
+        nextFont,
+        nextOverlayMode,
+        nextDockLiveBadge,
+        'unavailable',
+        scope,
+      )
     }
   }
   return {
@@ -210,13 +271,71 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
       }
     },
     select: (language) =>
-      persist(language, snapshot.palette, snapshot.density, snapshot.font, { language }, 'language'),
+      persist(
+        language,
+        snapshot.palette,
+        snapshot.density,
+        snapshot.font,
+        snapshot.overlayMode,
+        snapshot.dockLiveBadge,
+        { language },
+        'language',
+      ),
     selectPalette: (palette) =>
-      persist(snapshot.language, palette, snapshot.density, snapshot.font, { palette }, 'appearance'),
+      persist(
+        snapshot.language,
+        palette,
+        snapshot.density,
+        snapshot.font,
+        snapshot.overlayMode,
+        snapshot.dockLiveBadge,
+        { palette },
+        'appearance',
+      ),
     selectDensity: (density) =>
-      persist(snapshot.language, snapshot.palette, density, snapshot.font, { density }, 'appearance'),
+      persist(
+        snapshot.language,
+        snapshot.palette,
+        density,
+        snapshot.font,
+        snapshot.overlayMode,
+        snapshot.dockLiveBadge,
+        { density },
+        'appearance',
+      ),
     selectFont: (font) =>
-      persist(snapshot.language, snapshot.palette, snapshot.density, font, { font }, 'appearance'),
+      persist(
+        snapshot.language,
+        snapshot.palette,
+        snapshot.density,
+        font,
+        snapshot.overlayMode,
+        snapshot.dockLiveBadge,
+        { font },
+        'appearance',
+      ),
+    selectOverlayMode: (overlayMode) =>
+      persist(
+        snapshot.language,
+        snapshot.palette,
+        snapshot.density,
+        snapshot.font,
+        overlayMode,
+        snapshot.dockLiveBadge,
+        { overlayMode },
+        'appearance',
+      ),
+    selectDockLiveBadge: (dockLiveBadge) =>
+      persist(
+        snapshot.language,
+        snapshot.palette,
+        snapshot.density,
+        snapshot.font,
+        snapshot.overlayMode,
+        dockLiveBadge,
+        { dockLiveBadge },
+        'appearance',
+      ),
     dispose() {
       if (disposed) return
       disposed = true
@@ -249,6 +368,12 @@ const settingsText = {
     fontModern: 'Modern Sans (Inter)',
     fontMonoMetrics: 'Mono Metrics',
     fontSystem: 'System',
+    overlayLayout: 'In-conversation overlay',
+    overlayFull: 'Full overlay',
+    overlayDrawer: 'Right drawer',
+    dockLiveBadge: 'Dock occupancy badge',
+    dockLiveOff: 'Observed only (zero idle requests)',
+    dockLiveOn: 'Auto-fetch active thread',
     appearanceNote:
       'Applies only inside the Context Insights shadow panel and does not modify the CodexHost interface theme.',
     appearanceSaving: 'Saving appearance preference…',
@@ -289,6 +414,12 @@ const settingsText = {
     fontModern: '现代清透 (Inter)',
     fontMonoMetrics: '等宽数值',
     fontSystem: '跟随系统',
+    overlayLayout: '会话内浮层布局',
+    overlayFull: '全屏覆盖',
+    overlayDrawer: '右侧抽屉',
+    dockLiveBadge: '输入框占用徽标',
+    dockLiveOff: '仅回显已观测（零空闲请求）',
+    dockLiveOn: '自动拉取当前会话',
     appearanceNote: '仅作用于上下文洞察扩展的独立 Shadow DOM 面板，不会修改 CodexHost 宿主主题。',
     appearanceSaving: '正在保存外观偏好…',
     appearanceSaved: '外观偏好已保存。',
@@ -488,6 +619,62 @@ function Settings({ store }: { store: PreferencesStore }): ReactElement {
                   }}
                   onClick={() => {
                     void store.selectFont(key)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="ch-pref-row">
+            <span className="ch-pref-label">{t.overlayLayout}</span>
+            <div role="group" aria-label={t.overlayLayout} className="ch-picker-header">
+              {(
+                [
+                  ['full', t.overlayFull],
+                  ['drawer', t.overlayDrawer],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className="ch-button"
+                  aria-pressed={snapshot.overlayMode === key}
+                  disabled={busy}
+                  style={{
+                    minHeight: 38,
+                    borderColor: snapshot.overlayMode === key ? 'var(--ch-accent)' : undefined,
+                  }}
+                  onClick={() => {
+                    void store.selectOverlayMode(key)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="ch-pref-row">
+            <span className="ch-pref-label">{t.dockLiveBadge}</span>
+            <div role="group" aria-label={t.dockLiveBadge} className="ch-picker-header">
+              {(
+                [
+                  [false, t.dockLiveOff],
+                  [true, t.dockLiveOn],
+                ] as const
+              ).map(([enabled, label]) => (
+                <button
+                  key={String(enabled)}
+                  type="button"
+                  className="ch-button"
+                  aria-pressed={snapshot.dockLiveBadge === enabled}
+                  disabled={busy}
+                  style={{
+                    minHeight: 38,
+                    borderColor: snapshot.dockLiveBadge === enabled ? 'var(--ch-accent)' : undefined,
+                  }}
+                  onClick={() => {
+                    void store.selectDockLiveBadge(enabled)
                   }}
                 >
                   {label}
