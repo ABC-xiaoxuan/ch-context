@@ -32,6 +32,7 @@ const source = (
     readFile('src/codexhost/inspector.css', 'utf8'),
     readFile('src/codexhost/activity.css', 'utf8'),
     readFile('src/codexhost/richtext.css', 'utf8'),
+    readFile('src/codexhost/groups.css', 'utf8'),
     readFile('src/market/inline.css', 'utf8'),
   ])
 )

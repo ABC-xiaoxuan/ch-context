@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "CH Context",
-    "description": "Compact context stats, linked activity timeline and browser, file/command records and conversation relationships for CodexHost Web.",
+    "description": "Read-only context, usage, Host statistics, tool output and thread-tree insights for CodexHost Web.",
     "detail": "README_en.md"
   }
 }

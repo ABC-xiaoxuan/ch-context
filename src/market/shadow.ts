@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import type { ReactElement } from 'react'
 import type { WebExtensionApi } from './types.ts'
 
-export type ShadowMountMode = 'fill' | 'inline' | 'overlay'
+export type ShadowMountMode = 'fill' | 'inline' | 'overlay' | 'sidebar'
 
 export interface ShadowMountManager {
   mount(
@@ -15,6 +15,15 @@ export interface ShadowMountManager {
 }
 
 const noop = (): void => undefined
+
+function detectDarkScheme(doc: Document, schemeTarget: HTMLElement | null): boolean {
+  const hostScheme = schemeTarget?.getAttribute('data-cx-color-scheme')
+  if (hostScheme === 'dark') return true
+  if (hostScheme === 'light') return false
+  if (doc.body?.hasAttribute('data-ds-dark-theme')) return true
+  if (doc.documentElement?.getAttribute('data-cx-color-scheme') === 'dark') return true
+  return false
+}
 
 export function createShadowMountManager(
   api: WebExtensionApi,
@@ -58,8 +67,11 @@ export function createShadowMountManager(
         host.style.height = '100%'
         host.style.minHeight = '0'
         host.style.width = '100%'
+        host.style.minWidth = '0'
         inner.style.height = '100%'
         inner.style.minHeight = '0'
+        inner.style.width = '100%'
+        inner.style.minWidth = '0'
       }
       const shadow = host.attachShadow({ mode: 'open' })
       const stylesheet = doc.createElement('link')
@@ -69,12 +81,11 @@ export function createShadowMountManager(
       if (!active(signal)) return noop
       const root = createRoot(inner)
       let unmounted = false
+      const schemeTarget = container.closest<HTMLElement>('[data-cx-color-scheme]')
       const mirrorTheme = (): void => {
-        if (!unmounted)
-          host.toggleAttribute(
-            'data-ds-dark-theme',
-            doc.body?.hasAttribute('data-ds-dark-theme') ?? false,
-          )
+        if (!unmounted) {
+          host.toggleAttribute('data-ds-dark-theme', detectDarkScheme(doc, schemeTarget))
+        }
       }
       const observer =
         typeof MutationObserver !== 'undefined' ? new MutationObserver(mirrorTheme) : undefined
@@ -98,11 +109,18 @@ export function createShadowMountManager(
         if (!active(signal)) unmount()
         else {
           mirrorTheme()
-          if (doc.body)
+          if (doc.body) {
             observer?.observe(doc.body, {
               attributes: true,
               attributeFilter: ['data-ds-dark-theme'],
             })
+          }
+          if (schemeTarget && schemeTarget !== doc.body) {
+            observer?.observe(schemeTarget, {
+              attributes: true,
+              attributeFilter: ['data-cx-color-scheme'],
+            })
+          }
           container.append(host)
           if (!active(signal)) unmount()
           else root.render(element)

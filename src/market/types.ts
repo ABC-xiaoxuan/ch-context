@@ -1,3 +1,5 @@
+import type { ThreadTreeSnapshot } from '../codexhost/relationships.ts'
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject
 
 export interface JsonObject {
@@ -23,17 +25,63 @@ export interface WebExtensionActiveSession {
   readonly running: boolean
 }
 
+export interface WebExtensionLocalizedText {
+  readonly en: string
+  readonly 'zh-CN': string
+}
+
 export interface WebExtensionContribution {
   id: string
-  title: { en: string; 'zh-CN': string }
+  title: WebExtensionLocalizedText
   render(
     container: HTMLElement,
     signal: AbortSignal,
   ): void | WebExtensionDispose | Promise<void | WebExtensionDispose>
 }
 
+export interface WebExtensionRightSidebarTabContext {
+  readonly signal: AbortSignal
+  readonly tabId: string
+  readonly sessionId: string
+  readonly session: WebExtensionActiveSession | null
+  onSessionChange(listener: (session: WebExtensionActiveSession | null) => void): () => void
+  readonly params?: JsonValue
+  onParamsChange?(listener: (params: JsonValue | undefined) => void): () => void
+  setTitle(title: string | WebExtensionLocalizedText | null): void
+  close(): void
+}
+
+export type WebExtensionRightSidebarTabRender = (
+  container: HTMLElement,
+  context: WebExtensionRightSidebarTabContext,
+) => void | WebExtensionDispose | Promise<void | WebExtensionDispose>
+
+export interface WebExtensionRightSidebarTab {
+  id: string
+  title: WebExtensionLocalizedText
+  description?: WebExtensionLocalizedText
+  icon?: string
+  multiple?: boolean
+  keepMounted?: boolean
+  showInGuide?: boolean
+  pinInStrip?: boolean
+  render: WebExtensionRightSidebarTabRender
+}
+
+export interface WebExtensionRightSidebarOpenOptions {
+  params?: JsonValue
+  revealIfOpened?: boolean
+}
+
+export interface WebExtensionRightSidebarApi {
+  registerTab(tab: WebExtensionRightSidebarTab): () => void
+  openTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean
+  toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean
+}
+
 export interface WebExtensionApi {
   readonly id?: string
+  readonly apiVersion?: 1
   readonly signal: AbortSignal
   track(dispose: WebExtensionDispose): void
   assets: { url(path: string): string }
@@ -49,8 +97,17 @@ export interface WebExtensionApi {
     getActive(): WebExtensionActiveSession | null
     onChange(listener: (session: WebExtensionActiveSession | null) => void): () => void
   }
+  threads?: {
+    watchTree(callback: (tree: ThreadTreeSnapshot) => void): () => void
+  }
   navigate?: {
     openThread(threadId: string): Promise<void>
+  }
+  harnesses?: {
+    describe(harnessId: string): { name: string; icon?: string } | undefined
+  }
+  tabIcon?: {
+    set(pngDataUrl: string | null): void
   }
   storage: {
     get(): Promise<JsonObject>
@@ -63,4 +120,5 @@ export interface WebExtensionApi {
   panels: {
     register(panel: WebExtensionContribution & { placement: 'main' | 'sidebar' }): () => void
   }
+  rightSidebar?: WebExtensionRightSidebarApi
 }

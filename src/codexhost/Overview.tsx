@@ -5,6 +5,11 @@ import type { SessionRow } from './api.ts'
 import { CompareTray } from './CompareTray.tsx'
 import { Card } from './components.tsx'
 import { formatUsd } from './format.ts'
+import { GroupOverviewSection } from './GroupOverviewSection.tsx'
+import { findRoomsForThread, type GroupRoom } from './groups.ts'
+import { HarnessIcon, resolveHarnessDescriptor, type HarnessResolver } from './harness.tsx'
+import type { HostStatisticsState } from './hooks.ts'
+import { HostStatsPanel } from './HostStatsPanel.tsx'
 import type { Translate } from './i18n.ts'
 import { isThreadId, occupancyOf, type Usage } from './model.ts'
 import { buildOverviewCsv, buildOverviewMarkdown } from './overview-export.ts'
@@ -19,6 +24,7 @@ import {
 } from './overview-model.ts'
 import { OverviewSessionCard } from './OverviewCard.tsx'
 import { downloadTextFile } from './report.ts'
+import type { UsageStatisticsRange } from './usage-statistics.ts'
 
 type SortKey = 'recent' | 'tokens' | 'occupancy' | 'cost'
 
@@ -41,6 +47,12 @@ export const Overview = memo(function Overview({
   pageIndex,
   hasNext,
   locale = 'en',
+  hostStats,
+  hostStatsRange = '7d',
+  onHostStatsRangeChange,
+  groupRooms = [],
+  onSelectGroup,
+  harnessResolver,
   onPrev,
   onNext,
   onLoadMore,
@@ -58,6 +70,12 @@ export const Overview = memo(function Overview({
   pageIndex: number
   hasNext: boolean
   locale?: string
+  hostStats?: HostStatisticsState
+  hostStatsRange?: UsageStatisticsRange
+  onHostStatsRangeChange?: (range: UsageStatisticsRange) => void
+  groupRooms?: readonly GroupRoom[]
+  onSelectGroup?: (roomId: string) => void
+  harnessResolver?: HarnessResolver
   onPrev: () => void
   onNext: () => void
   onLoadMore?: () => void
@@ -235,6 +253,28 @@ export const Overview = memo(function Overview({
           <h2>{t('noSession')}</h2>
           <p>{t('choose')}</p>
         </div>
+      )}
+
+      {hostStats && hostStats.supported && (hostStats.stats || hostStats.loading || hostStats.error) && onHostStatsRangeChange && (
+        <HostStatsPanel
+          range={hostStatsRange}
+          onRangeChange={onHostStatsRangeChange}
+          stats={hostStats.stats}
+          loading={hostStats.loading}
+          error={hostStats.error}
+          harnessResolver={harnessResolver}
+          onRetry={onRetry}
+          t={t}
+        />
+      )}
+
+      {groupRooms.length > 0 && onSelectGroup && (
+        <GroupOverviewSection
+          rooms={groupRooms}
+          harnessResolver={harnessResolver}
+          onSelectGroup={onSelectGroup}
+          t={t}
+        />
       )}
 
       <section className="ch-ov-top">
@@ -550,6 +590,11 @@ export const Overview = memo(function Overview({
               {stats.harnesses.map(([name, count], index) => {
                 const pct = Math.round((count / Math.max(1, validRows.length)) * 100)
                 const color = TALLY_COLORS[(index + 2) % TALLY_COLORS.length]
+                const desc = resolveHarnessDescriptor(
+                  name === 'CodexHost' ? undefined : name,
+                  undefined,
+                  harnessResolver,
+                )
                 return (
                   <button
                     key={name}
@@ -557,8 +602,8 @@ export const Overview = memo(function Overview({
                     className={`ch-prog-row ${activeHarness === name ? 'is-active' : ''}`}
                     onClick={() => setHarnessFilter((prev) => (prev === name ? null : name))}
                   >
-                    <i className="ch-prog-dot" style={{ background: color }} />
-                    <span className="ch-prog-name">{name}</span>
+                    <HarnessIcon icon={desc.icon} size={13} />
+                    <span className="ch-prog-name">{desc.name}</span>
                     <span className="ch-prog-cnt">×{count}</span>
                     <span className="ch-prog-pct">{pct}%</span>
                     <i className="ch-prog-bar" style={{ width: `${pct}%`, background: color }} />
@@ -800,6 +845,10 @@ export const Overview = memo(function Overview({
                 usage={usageById.get(row.id) ?? null}
                 isSelected={selected === row.id}
                 isCompared={activeCompareSet.has(row.id)}
+                groupMemberships={
+                  groupRooms.length > 0 ? findRoomsForThread(groupRooms, row.id) : undefined
+                }
+                harnessResolver={harnessResolver}
                 onSelect={onSelect}
                 onToggleCompare={toggleCompare}
                 t={t}

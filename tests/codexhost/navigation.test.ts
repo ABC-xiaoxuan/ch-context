@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { eventIndexAt, eventX, EVENT_PLOT_WIDTH } from '../../src/codexhost/event-geometry.ts'
-import { relatedSessions } from '../../src/codexhost/relationships.ts'
+import { relatedSessions, type ThreadTreeSnapshot } from '../../src/codexhost/relationships.ts'
 
 const root = '11111111-1111-4111-8111-111111111111'
 const child = '22222222-2222-4222-8222-222222222222'
 const fork = '33333333-3333-4333-8333-333333333333'
+const handoffTarget = '44444444-4444-4444-8444-444444444444'
 
 test('dense timeline coordinates round-trip every record including inset endpoints', () => {
   for (const count of [1, 2, 5, 200]) {
@@ -52,4 +53,52 @@ test('overlapping relation sources deduplicate and retain the most specific prov
     { id: root, title: 'Root', role: 'parent', kind: 'subagent', loaded: true },
   ])
   assert.deepEqual(relatedSessions(rows, 'draft:pending'), [])
+})
+
+test('thread tree snapshot merges cross-page delegations, handoffs and live node states', () => {
+  const tree: ThreadTreeSnapshot = {
+    revision: 7,
+    parents: { [child]: root },
+    delegations: { [child]: { createdAtMs: 1_765_000_000_000 } },
+    handoffs: { [handoffTarget]: { sourceThreadId: root, createdAtMs: 1_765_000_100_000 } },
+    nodes: {
+      [root]: { harnessId: 'codex', title: 'Root Task', status: 'running', archived: false },
+      [child]: { harnessId: 'claude-code', title: 'Delegated Check', status: 'waiting', archived: false },
+      [handoffTarget]: { harnessId: 'gemini', title: 'Gemini Continuation', status: 'idle', archived: true },
+    },
+    truncated: false,
+  }
+  const fromRoot = relatedSessions([], root, tree)
+  assert.deepEqual(fromRoot, [
+    {
+      id: child,
+      title: 'Delegated Check',
+      role: 'child',
+      kind: 'delegation',
+      harness: 'claude-code',
+      loaded: false,
+      status: 'waiting',
+      archived: false,
+      createdAtMs: 1_765_000_000_000,
+      fromTree: true,
+    },
+    {
+      id: handoffTarget,
+      title: 'Gemini Continuation',
+      role: 'child',
+      kind: 'handoff',
+      harness: 'gemini',
+      loaded: false,
+      status: 'idle',
+      archived: true,
+      createdAtMs: 1_765_000_100_000,
+      fromTree: true,
+    },
+  ])
+  const fromHandoff = relatedSessions([], handoffTarget, tree)
+  assert.equal(fromHandoff.length, 1)
+  assert.equal(fromHandoff[0]?.id, root)
+  assert.equal(fromHandoff[0]?.role, 'parent')
+  assert.equal(fromHandoff[0]?.kind, 'handoff')
+  assert.equal(fromHandoff[0]?.status, 'running')
 })

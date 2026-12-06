@@ -2,14 +2,18 @@ import { useEffect, useId, useRef, useSyncExternalStore, type ReactElement } fro
 import { App, type DensityMode, type FontPreset, type PaletteTheme } from '../codexhost/App.tsx'
 import { acquireBundledFonts } from '../codexhost/fonts.ts'
 import type { ViewContext } from '../codexhost/hooks.ts'
-import { createConversationDock } from './conversation-dock.tsx'
+import { createConversationDock, type InConversationLayout } from './conversation-dock.tsx'
+import { MarketErrorBoundary } from './error-boundary.tsx'
+import { createGroupPageBridge } from './group-bridge.ts'
+import { createRightSidebarIntegration } from './right-sidebar.tsx'
 import { createSessionBridge } from './session-bridge.ts'
 import { createShadowMountManager } from './shadow.ts'
+import { createThreadTreeBridge } from './tree-bridge.ts'
 import type { JsonObject, WebExtensionApi } from './types.ts'
 
 type Language = 'auto' | 'en' | 'zh'
 type Locale = 'en' | 'zh-CN'
-type OverlayMode = 'full' | 'drawer'
+type OverlayMode = InConversationLayout
 type StorageStatus = 'loading' | 'ready' | 'saving' | 'saved' | 'unavailable'
 type StatusScope = 'language' | 'appearance'
 
@@ -67,7 +71,11 @@ function fontOf(values: JsonObject): FontPreset {
 }
 
 function overlayModeOf(values: JsonObject): OverlayMode {
-  return values.overlayMode === 'drawer' ? 'drawer' : 'full'
+  return values.overlayMode === 'sidebar' ||
+    values.overlayMode === 'drawer' ||
+    values.overlayMode === 'full'
+    ? values.overlayMode
+    : 'auto'
 }
 
 function dockLiveBadgeOf(values: JsonObject): boolean {
@@ -84,7 +92,7 @@ function createPreferencesStore(api: WebExtensionApi): PreferencesStore {
     palette: 'crisp',
     density: 'comfortable',
     font: 'modern',
-    overlayMode: 'full',
+    overlayMode: 'auto',
     dockLiveBadge: false,
     status: 'loading',
     statusScope: 'language',
@@ -368,7 +376,9 @@ const settingsText = {
     fontModern: 'Modern Sans (Inter)',
     fontMonoMetrics: 'Mono Metrics',
     fontSystem: 'System',
-    overlayLayout: 'In-conversation overlay',
+    overlayLayout: 'In-conversation view',
+    overlayAuto: 'Auto (right sidebar on 0.37+)',
+    overlaySidebar: 'Right sidebar tab',
     overlayFull: 'Full overlay',
     overlayDrawer: 'Right drawer',
     dockLiveBadge: 'Dock occupancy badge',
@@ -388,7 +398,7 @@ const settingsText = {
       'Language applies for this activation. Settings could not be loaded or saved; choose a language again to retry.',
     about: 'About',
     aboutNote:
-      'Open Context Insights directly inside a conversation (from the composer dock on CodexHost 0.29+, or the floating button on earlier versions) or from the sidebar. Current context occupancy and cumulative billed tokens are separate; unavailable values remain unknown.',
+      'Open Context Insights from the native right-sidebar tab strip or start guide (CodexHost 0.37+), from the composer dock beside the context meter (CodexHost 0.29+), via the compact in-conversation button on earlier versions, or from the left sidebar for Overview and Host-wide usage statistics. Current occupancy, cumulative billed tokens and Host statistics remain distinct; unavailable values stay unknown.',
     privacy: 'Read-only inspection and privacy',
     privacyNote:
       'Conversation data is read through the authenticated, same-origin CodexHost client channel. This extension does not change conversations, send their data to an external service, or start a backend process. Only extension UI preferences are saved in extension settings.',
@@ -414,7 +424,9 @@ const settingsText = {
     fontModern: '现代清透 (Inter)',
     fontMonoMetrics: '等宽数值',
     fontSystem: '跟随系统',
-    overlayLayout: '会话内浮层布局',
+    overlayLayout: '会话内打开方式',
+    overlayAuto: '自动（0.37+ 优先原生右侧栏）',
+    overlaySidebar: '原生右侧栏标签页',
     overlayFull: '全屏覆盖',
     overlayDrawer: '右侧抽屉',
     dockLiveBadge: '输入框占用徽标',
@@ -431,7 +443,7 @@ const settingsText = {
     unavailable: '语言已在本次启用期间生效。设置加载或保存失败；请重新选择语言以重试。',
     about: '关于',
     aboutNote:
-      '可在会话内直接点击“上下文”入口查看当前对话（CodexHost 0.29+ 位于输入框下方并自动锁定当前会话，旧版本提供会话内浮窗入口），也可从左侧栏打开总览。当前上下文占用与累计计费用量分别展示；不可用的数据保持未知。',
+      '支持在 CodexHost 0.37+ 原生右侧工作区顶栏/开始页一键打开并与聊天并排停靠，亦可通过输入框下方“上下文”按钮（0.29+）、旧版浮窗入口或左侧栏进入总览与本机全局用量统计。当前占用、累计计费与整机统计严格区分，缺失值保持未知。',
     privacy: '只读查看与隐私',
     privacyNote:
       '会话数据通过经过身份验证的同源 CodexHost 客户端通道读取。本扩展不会修改会话、向外部服务发送会话数据或启动后台进程。扩展设置仅保存界面偏好。',
@@ -469,13 +481,15 @@ function PanelHost({
 }): ReactElement {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   return (
-    <App
-      ctx={ctx}
-      palette={snapshot.palette}
-      density={snapshot.density}
-      font={snapshot.font}
-      headerActions={<LanguageSelect store={store} />}
-    />
+    <MarketErrorBoundary locale={snapshot.active}>
+      <App
+        ctx={ctx}
+        palette={snapshot.palette}
+        density={snapshot.density}
+        font={snapshot.font}
+        headerActions={<LanguageSelect store={store} />}
+      />
+    </MarketErrorBoundary>
   )
 }
 
@@ -631,8 +645,10 @@ function Settings({ store }: { store: PreferencesStore }): ReactElement {
             <div role="group" aria-label={t.overlayLayout} className="ch-picker-header">
               {(
                 [
-                  ['full', t.overlayFull],
+                  ['auto', t.overlayAuto],
+                  ['sidebar', t.overlaySidebar],
                   ['drawer', t.overlayDrawer],
+                  ['full', t.overlayFull],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -748,6 +764,10 @@ export function activate(api: WebExtensionApi): () => void {
     own(store.dispose)
     const sessionBridge = createSessionBridge(api)
     own(sessionBridge.dispose)
+    const groupBridge = createGroupPageBridge(api)
+    own(groupBridge.dispose)
+    const treeBridge = createThreadTreeBridge(api)
+    own(treeBridge.dispose)
     const uiSession = {
       adapter: {
         current: {
@@ -764,14 +784,29 @@ export function activate(api: WebExtensionApi): () => void {
             },
           }
         : undefined
+    const harnesses =
+      typeof api.harnesses?.describe === 'function'
+        ? {
+            describe: (harnessId: string) => api.harnesses?.describe(harnessId),
+          }
+        : undefined
     const viewCtx: ViewContext = {
       get: (name: string) =>
-        name === 'uiSession' ? uiSession : name === 'uiWorkspace' ? uiWorkspace : undefined,
+        name === 'uiSession'
+          ? uiSession
+          : name === 'uiWorkspace'
+            ? uiWorkspace
+            : name === 'threadTree'
+              ? treeBridge
+              : name === 'harnesses'
+                ? harnesses
+                : undefined,
       locale: {
         getLocale: () => ({ active: store.getSnapshot().active }),
         subscribe: store.subscribe,
       },
     }
+    const languageAction = <LanguageSelect store={store} />
     if (!disposed)
       own(
         api.panels.register({
@@ -788,18 +823,38 @@ export function activate(api: WebExtensionApi): () => void {
           id: 'settings',
           title,
           render: (container, signal) =>
-            shadowManager.mount(container, signal, <Settings store={store} />),
+            shadowManager.mount(
+              container,
+              signal,
+              <MarketErrorBoundary locale={store.getSnapshot().active}>
+                <Settings store={store} />
+              </MarketErrorBoundary>,
+            ),
         }),
       )
+    const rightSidebar = !disposed
+      ? createRightSidebarIntegration({
+          api,
+          preferences: store,
+          sessionBridge,
+          groupBridge,
+          viewCtx,
+          shadowManager,
+          languageAction,
+        })
+      : undefined
+    if (rightSidebar) own(rightSidebar.dispose)
     if (!disposed)
       own(
         createConversationDock({
           api,
           preferences: store,
           sessionBridge,
+          groupBridge,
           viewCtx,
           shadowManager,
-          languageAction: <LanguageSelect store={store} />,
+          languageAction,
+          rightSidebar,
         }),
       )
     if (!disposed) api.track(dispose)

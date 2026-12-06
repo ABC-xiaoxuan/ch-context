@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CodexHostClient, type HistoryPage, type SessionPage, type SessionRow } from './api.ts'
 import { BoundedLruCache, createBatchQueue, SessionUsageCache } from './cache.ts'
-import { appendSample, isThreadId, recordOf, usageOf, type Sample, type Usage } from './model.ts'
+import type { HarnessResolver } from './harness.tsx'
+import {
+  appendSample,
+  isThreadId,
+  recordOf,
+  usageInspectionOf,
+  usageOf,
+  type AccountBalance,
+  type AccountCredits,
+  type Sample,
+  type Usage,
+} from './model.ts'
 import { observeUsageChanges } from './realtime.ts'
+import type { ThreadTreeSnapshot } from './relationships.ts'
 import {
   loadPersistedSamples,
   publishThreadUsage,
   savePersistedSamples,
 } from './sample-store.ts'
+import type { HostUsageStatistics, UsageStatisticsRange } from './usage-statistics.ts'
 
 export interface Observable<T> {
   getSnapshot(): T
@@ -71,6 +84,32 @@ export function useCurrentSession(ctx: ViewContext): string | undefined {
   return useSyncExternalStore(subscribe, read, read)
 }
 
+export function useThreadTree(ctx: ViewContext): ThreadTreeSnapshot | null {
+  const store = ctx.get('threadTree') as Observable<ThreadTreeSnapshot | null> | undefined
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      typeof store?.subscribe === 'function' ? store.subscribe(listener) : absentSubscribe(),
+    [store],
+  )
+  const read = useCallback(
+    () => (typeof store?.getSnapshot === 'function' ? store.getSnapshot() : null),
+    [store],
+  )
+  return useSyncExternalStore(subscribe, read, read)
+}
+
+export function useHarnessResolver(ctx: ViewContext): HarnessResolver | undefined {
+  const service = recordOf(ctx.get('harnesses'))
+  const describe = service?.describe
+  return useMemo(
+    () =>
+      typeof describe === 'function'
+        ? (describe as HarnessResolver)
+        : undefined,
+    [describe],
+  )
+}
+
 export function useSessions(
   cursor: string | null,
   revision: number,
@@ -125,6 +164,8 @@ export function useSessions(
 interface UsageState {
   id: string | undefined
   usage: Usage | null
+  accountCredits?: AccountCredits
+  accountBalance?: AccountBalance
   loading: boolean
   error: string | null
   connected: boolean
@@ -155,7 +196,8 @@ export function useUsage(
   }))
   useEffect(() => {
     if (!enabled || projection === undefined || !id) return
-    const usage = usageOf(projection)
+    const inspected = usageInspectionOf(projection)
+    const usage = inspected.usage
     const time = Date.now()
     publishThreadUsage(id, usage)
     setState((previous) => {
@@ -165,6 +207,8 @@ export function useUsage(
       return {
         id,
         usage,
+        ...(inspected.accountCredits ? { accountCredits: inspected.accountCredits } : {}),
+        ...(inspected.accountBalance ? { accountBalance: inspected.accountBalance } : {}),
         loading: false,
         error: null,
         connected: true,
@@ -182,7 +226,7 @@ export function useUsage(
     let pending = false
     let sawDisconnect = false
     let deferredWhileHidden = false
-    const load = async (): Promise<void> => {
+    const load = async (exact = false): Promise<void> => {
       if (!id || controller.signal.aborted) return
       if (running) {
         pending = true
@@ -193,9 +237,14 @@ export function useUsage(
       const current = (): boolean =>
         !controller.signal.aborted && source.current.generation === generation
       try {
-        const value = await client.inspectUsage(id, controller.signal)
+        const value = await client.inspectUsage(
+          id,
+          controller.signal,
+          exact ? { exact: true } : undefined,
+        )
         if (!current()) return
-        const usage = usageOf(value)
+        const inspected = usageInspectionOf(value)
+        const usage = inspected.usage
         const time = Date.now()
         publishThreadUsage(id, usage)
         setState((previous) => {
@@ -206,6 +255,8 @@ export function useUsage(
           return {
             id,
             usage,
+            ...(inspected.accountCredits ? { accountCredits: inspected.accountCredits } : {}),
+            ...(inspected.accountBalance ? { accountBalance: inspected.accountBalance } : {}),
             loading: false,
             error: null,
             connected: true,
@@ -238,7 +289,7 @@ export function useUsage(
         running = false
         if (pending && !controller.signal.aborted) {
           pending = false
-          void load()
+          void load(false)
         }
       }
     }
@@ -250,13 +301,13 @@ export function useUsage(
       if (timer !== undefined) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = undefined
-        void load()
+        void load(false)
       }, 150)
     }
     const onVisibilityChange = (): void => {
       if (!isDocumentHidden() && deferredWhileHidden && !controller.signal.aborted) {
         deferredWhileHidden = false
-        void load()
+        void load(false)
       }
     }
     if (typeof document !== 'undefined') {
@@ -277,7 +328,7 @@ export function useUsage(
               snapshotSequence: 0,
             },
       )
-      void load()
+      void load(revision > 0)
     }
     const stop =
       id && projection === undefined
@@ -636,4 +687,102 @@ export function useOverviewUsage(
   if (!key) return EMPTY_USAGE_MAP
   if (cacheSnapshot.missing.length === 0) return cacheSnapshot.initial
   return state.key === key ? state.entries : cacheSnapshot.initial
+}
+
+export interface HostStatisticsState {
+  supported: boolean
+  stats: HostUsageStatistics | null
+  loading: boolean
+  error: string | null
+}
+
+function browserTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return typeof tz === 'string' && tz.length > 0 ? tz : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function useHostUsageStatistics(
+  range: UsageStatisticsRange,
+  enabled: boolean,
+  revision: number,
+): HostStatisticsState {
+  const cacheRef = useRef<{
+    revision: number
+    byRange: Map<UsageStatisticsRange, HostUsageStatistics | null>
+  }>({ revision: -1, byRange: new Map() })
+  if (cacheRef.current.revision !== revision) {
+    cacheRef.current = { revision, byRange: new Map() }
+  }
+  const key = `${range}:${revision}`
+  const [state, setState] = useState<{
+    key: string
+    supported: boolean
+    stats: HostUsageStatistics | null
+    loading: boolean
+    error: string | null
+  }>({ key: '', supported: true, stats: null, loading: false, error: null })
+  useEffect(() => {
+    if (!enabled) return
+    const cache = cacheRef.current.byRange
+    if (cache.has(range)) {
+      const cached = cache.get(range) ?? null
+      setState({
+        key,
+        supported: cached !== null,
+        stats: cached,
+        loading: false,
+        error: null,
+      })
+      return
+    }
+    const controller = new AbortController()
+    setState((previous) => ({
+      key,
+      supported: previous.supported,
+      stats: previous.stats,
+      loading: true,
+      error: null,
+    }))
+    void client
+      .usageStatistics(range, controller.signal, browserTimeZone())
+      .then((result) => {
+        if (controller.signal.aborted) return
+        cache.set(range, result)
+        setState({
+          key,
+          supported: result !== null,
+          stats: result,
+          loading: false,
+          error: null,
+        })
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        setState({
+          key,
+          supported: true,
+          stats: null,
+          loading: false,
+          error: String(error instanceof Error ? error.message : error),
+        })
+      })
+    return () => controller.abort()
+  }, [enabled, key, range])
+  if (!enabled) return { supported: false, stats: null, loading: false, error: null }
+  if (state.key === key)
+    return {
+      supported: state.supported,
+      stats: state.stats,
+      loading: state.loading,
+      error: state.error,
+    }
+  if (cacheRef.current.byRange.has(range)) {
+    const cached = cacheRef.current.byRange.get(range) ?? null
+    return { supported: cached !== null, stats: cached, loading: false, error: null }
+  }
+  return { supported: true, stats: state.stats, loading: true, error: null }
 }

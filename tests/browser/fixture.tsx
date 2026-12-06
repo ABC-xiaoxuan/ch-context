@@ -165,11 +165,12 @@ const records = [
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = String(input)
-  if (!path.includes('api/')) return originalFetch(input, init)
+  const pathname = path.split('?')[0]
+  if (!pathname.includes('api/')) return originalFetch(input, init)
   const body = init?.body ? JSON.parse(String(init.body)) : {}
   const args = body.payload?.args ?? body.params ?? {}
-  requests.push({ path, args })
-  if (path.endsWith('api/ch/v1/events'))
+  requests.push({ path: pathname, args })
+  if (pathname.endsWith('api/ch/v1/events'))
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -226,7 +227,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ],
       nextCursor: null,
     })
-  if (path.endsWith('api/ch/v1/rpc')) {
+  if (pathname.includes('api/codexhost/groups/')) {
+    return Response.json({ error: { code: -32601, message: 'Method not found' } }, { status: 404 })
+  }
+  if (pathname.endsWith('api/ch/v1/rpc')) {
+    if (body.method && body.method !== 'codexhost/thread/usage/inspect') {
+      return Response.json({ error: { code: -32601, message: 'Method not found' } }, { status: 404 })
+    }
     const result = { threadId: args.threadId, usage: args.threadId === id ? usage : null }
     if (delayNextUsage) {
       delayNextUsage = false

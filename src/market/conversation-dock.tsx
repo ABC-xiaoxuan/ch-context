@@ -19,23 +19,28 @@ import {
   publishThreadUsage,
   subscribeThreadOccupancy,
 } from '../codexhost/sample-store.ts'
+import { MarketErrorBoundary } from './error-boundary.tsx'
+import type { GroupPageBridge } from './group-bridge.ts'
+import type { RightSidebarHandle } from './right-sidebar.tsx'
 import type { SessionBridge } from './session-bridge.ts'
 import type { ShadowMountManager } from './shadow.ts'
 import type { WebExtensionApi, WebExtensionMount } from './types.ts'
+
+export type InConversationLayout = 'auto' | 'sidebar' | 'drawer' | 'full'
 
 export interface InlinePreferencesSnapshot {
   readonly active: 'en' | 'zh-CN'
   readonly palette: PaletteTheme
   readonly density: DensityMode
   readonly font: FontPreset
-  readonly overlayMode?: 'full' | 'drawer'
+  readonly overlayMode?: InConversationLayout
   readonly dockLiveBadge?: boolean
 }
 
 export interface InlinePreferencesSource {
   getSnapshot(): InlinePreferencesSnapshot
   subscribe(listener: () => void): () => void
-  selectOverlayMode?(mode: 'full' | 'drawer'): Promise<void>
+  selectOverlayMode?(mode: InConversationLayout): Promise<void>
 }
 
 interface DockStateSnapshot {
@@ -105,9 +110,10 @@ function triggerVisibility(
   hasSessionApi: boolean,
   activeId: string | undefined,
   activeBlank: boolean,
+  activeRemote: boolean,
   phase: string | null,
 ): boolean {
-  if (hasSessionApi) return Boolean(activeId && !activeBlank && isThreadId(activeId))
+  if (hasSessionApi) return Boolean(activeId && !activeBlank && !activeRemote && isThreadId(activeId))
   return phase !== 'hero' && phase !== 'settling'
 }
 
@@ -140,15 +146,21 @@ function DockTriggerPill({
     session.hasSessionApi,
     session.active?.id,
     session.active?.isBlank ?? false,
+    session.active?.isRemote ?? false,
     dock.conversationPhase,
   )
   const activeThreadId =
-    session.hasSessionApi && session.active && !session.active.isBlank && isThreadId(session.active.id)
+    session.hasSessionApi &&
+    session.active &&
+    !session.active.isBlank &&
+    !session.active.isRemote &&
+    isThreadId(session.active.id)
       ? session.active.id
       : undefined
   const activeRunning = session.active?.running ?? false
   const prevRunningRef = useRef(activeRunning)
   const runEpochRef = useRef(0)
+  const fetchedKeyRef = useRef<string | null>(null)
   if (prevRunningRef.current && !activeRunning) {
     runEpochRef.current += 1
   }
@@ -163,20 +175,30 @@ function DockTriggerPill({
       dock.open ||
       !pref.dockLiveBadge ||
       !activeThreadId ||
-      (occupancy !== undefined && runEpoch === 0) ||
       (typeof document !== 'undefined' && document.visibilityState === 'hidden')
     ) {
       return
     }
-    const controller = new AbortController()
+    const fetchKey = `${activeThreadId}:${runEpoch}`
+    if (fetchedKeyRef.current === fetchKey) return
+    if (runEpoch === 0 && getThreadOccupancy(activeThreadId) !== undefined) {
+      fetchedKeyRef.current = fetchKey
+      return
+    }
+    fetchedKeyRef.current = fetchKey
+    const abortController = new AbortController()
     void dockClient
-      .inspectUsage(activeThreadId, controller.signal)
+      .inspectUsage(activeThreadId, abortController.signal)
       .then((value) => {
-        if (!controller.signal.aborted) publishThreadUsage(activeThreadId, usageOf(value))
+        if (!abortController.signal.aborted) publishThreadUsage(activeThreadId, usageOf(value))
       })
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [visible, dock.open, pref.dockLiveBadge, activeThreadId, occupancy, runEpoch])
+      .catch(() => {
+        if (!abortController.signal.aborted && fetchedKeyRef.current === fetchKey) {
+          fetchedKeyRef.current = null
+        }
+      })
+    return () => abortController.abort()
+  }, [visible, dock.open, pref.dockLiveBadge, activeThreadId, runEpoch])
 
   useEffect(() => {
     if (!visible || dock.open) return
@@ -265,7 +287,11 @@ function ConversationOverlayLayer({
   const t = useMemo(() => translator(pref.active), [pref.active])
 
   const activeThreadId =
-    session.hasSessionApi && session.active && !session.active.isBlank && isThreadId(session.active.id)
+    session.hasSessionApi &&
+    session.active &&
+    !session.active.isBlank &&
+    !session.active.isRemote &&
+    isThreadId(session.active.id)
       ? session.active.id
       : undefined
   const lockedSessionId = dock.localSessionId ?? activeThreadId
@@ -274,6 +300,7 @@ function ConversationOverlayLayer({
     session.hasSessionApi,
     session.active?.id,
     session.active?.isBlank ?? false,
+    session.active?.isRemote ?? false,
     dock.conversationPhase,
   )
   const showFallbackFab = visible && !dock.dockMounted && !dock.open
@@ -362,66 +389,68 @@ function ConversationOverlayLayer({
           aria-modal="false"
           aria-label={t('title')}
         >
-          <App
-            ctx={overlayCtx}
-            sessionId={lockedSessionId}
-            embedded={embedded}
-            palette={pref.palette}
-            density={pref.density}
-            font={pref.font}
-            headerLeading={
-              <div className="ch-inline-leading">
-                <button
-                  ref={backButtonRef}
-                  type="button"
-                  className="ch-inline-back"
-                  onClick={controller.close}
-                >
-                  <span aria-hidden="true">←</span>
-                  <span>{t('backToChat')}</span>
-                </button>
-                {preferences.selectOverlayMode && (
+          <MarketErrorBoundary locale={pref.active}>
+            <App
+              ctx={overlayCtx}
+              sessionId={lockedSessionId}
+              embedded={embedded}
+              palette={pref.palette}
+              density={pref.density}
+              font={pref.font}
+              headerLeading={
+                <div className="ch-inline-leading">
                   <button
+                    ref={backButtonRef}
                     type="button"
-                    className={`ch-overlay-mode-btn ${overlayMode === 'drawer' ? 'is-active' : ''}`}
-                    aria-pressed={overlayMode === 'drawer'}
-                    title={overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}
-                    onClick={() => {
-                      void preferences.selectOverlayMode?.(
-                        overlayMode === 'drawer' ? 'full' : 'drawer',
-                      )
-                    }}
+                    className="ch-inline-back"
+                    onClick={controller.close}
                   >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      aria-hidden="true"
-                    >
-                      <rect x="1.75" y="2.5" width="12.5" height="11" rx="2" />
-                      {overlayMode === 'drawer' ? (
-                        <path d="M5.5 8h5M8 5.5 10.5 8 8 10.5" strokeLinecap="round" strokeLinejoin="round" />
-                      ) : (
-                        <path d="M10 2.5v11" />
-                      )}
-                    </svg>
-                    <span>{overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}</span>
+                    <span aria-hidden="true">←</span>
+                    <span>{t('backToChat')}</span>
                   </button>
-                )}
-              </div>
-            }
-            headerMeta={
-              embedded && activeTitle ? (
-                <span className="ch-embedded-session-pill" title={activeTitle}>
-                  {activeTitle}
-                </span>
-              ) : undefined
-            }
-            headerActions={languageAction}
-          />
+                  {preferences.selectOverlayMode && (
+                    <button
+                      type="button"
+                      className={`ch-overlay-mode-btn ${overlayMode === 'drawer' ? 'is-active' : ''}`}
+                      aria-pressed={overlayMode === 'drawer'}
+                      title={overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}
+                      onClick={() => {
+                        void preferences.selectOverlayMode?.(
+                          overlayMode === 'drawer' ? 'full' : 'drawer',
+                        )
+                      }}
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        aria-hidden="true"
+                      >
+                        <rect x="1.75" y="2.5" width="12.5" height="11" rx="2" />
+                        {overlayMode === 'drawer' ? (
+                          <path d="M5.5 8h5M8 5.5 10.5 8 8 10.5" strokeLinecap="round" strokeLinejoin="round" />
+                        ) : (
+                          <path d="M10 2.5v11" />
+                        )}
+                      </svg>
+                      <span>{overlayMode === 'drawer' ? t('overlayFull') : t('overlayDrawer')}</span>
+                    </button>
+                  )}
+                </div>
+              }
+              headerMeta={
+                embedded && activeTitle ? (
+                  <span className="ch-embedded-session-pill" title={activeTitle}>
+                    {activeTitle}
+                  </span>
+                ) : undefined
+              }
+              headerActions={languageAction}
+            />
+          </MarketErrorBoundary>
         </div>
       )}
     </div>
@@ -432,16 +461,20 @@ export function createConversationDock({
   api,
   preferences,
   sessionBridge,
+  groupBridge,
   viewCtx,
   shadowManager,
   languageAction,
+  rightSidebar,
 }: {
   api: WebExtensionApi
   preferences: InlinePreferencesSource
   sessionBridge: SessionBridge
+  groupBridge?: GroupPageBridge
   viewCtx: ViewContext
   shadowManager: ShadowMountManager
   languageAction: ReactElement
+  rightSidebar?: RightSidebarHandle
 }): () => void {
   if (
     api.signal.aborted ||
@@ -556,6 +589,21 @@ export function createConversationDock({
     }
   }
 
+  const shouldUseRightSidebar = (): boolean => {
+    if (!rightSidebar?.available) return false
+    const mode = preferences.getSnapshot().overlayMode ?? 'auto'
+    if (mode !== 'auto' && mode !== 'sidebar') return false
+    if (groupBridge?.getSnapshot().activeRoomId) return true
+    const session = sessionBridge.getSnapshot()
+    return Boolean(
+      session.hasSessionApi &&
+        session.active &&
+        !session.active.isBlank &&
+        !session.active.isRemote &&
+        isThreadId(session.active.id),
+    )
+  }
+
   const controller: DockController = {
     getSnapshot: () => state,
     subscribe(listener) {
@@ -567,6 +615,11 @@ export function createConversationDock({
     },
     toggle(): void {
       if (!isAlive()) return
+      if (shouldUseRightSidebar()) {
+        if (state.open) emit({ open: false, localSessionId: undefined })
+        rightSidebar!.toggle()
+        return
+      }
       const nextOpen = !state.open
       if (!nextOpen) pendingFocusReturn = true
       emit({ open: nextOpen, localSessionId: nextOpen ? state.localSessionId : undefined })
@@ -608,6 +661,7 @@ export function createConversationDock({
         session.hasSessionApi,
         session.active?.id,
         session.active?.isBlank ?? false,
+        session.active?.isRemote ?? false,
         phase,
       )
 
@@ -797,12 +851,17 @@ export function createConversationDock({
       return
     }
     if (isEditableEventTarget(event)) return
+    const inGroupWithSidebar = Boolean(
+      groupBridge?.getSnapshot().activeRoomId && rightSidebar?.available,
+    )
     const session = sessionBridge.getSnapshot()
     if (
+      !inGroupWithSidebar &&
       !triggerVisibility(
         session.hasSessionApi,
         session.active?.id,
         session.active?.isBlank ?? false,
+        session.active?.isRemote ?? false,
         state.conversationPhase,
       )
     ) {

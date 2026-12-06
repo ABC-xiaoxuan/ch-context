@@ -4,6 +4,8 @@ import type { HistoryItem } from './api.ts'
 import { Card } from './components.tsx'
 import { eventIndexAt, eventX } from './event-geometry.ts'
 import { previewLine } from './format.ts'
+import type { ThreadGroupMembership } from './groups.ts'
+import { HarnessIcon, resolveHarnessDescriptor, type HarnessResolver } from './harness.tsx'
 import type { Translate } from './i18n.ts'
 import { occupancyOf, type Usage } from './model.ts'
 import type { RelatedSession } from './relationships.ts'
@@ -746,36 +748,43 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   )
 })
 
-function initialsOf(text: string): string {
-  const words = text
-    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5\s]/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase()
-  return (text.trim().slice(0, 2) || 'CH').toUpperCase()
-}
-
 export const SessionNetworkCard = memo(function SessionNetworkCard({
   related,
   currentTitle,
   currentHarness,
+  currentHarnessIcon,
   currentUsage,
+  harnessResolver,
+  fromTree = false,
+  groupMemberships,
+  onSelectGroup,
   onSelect,
   t,
 }: {
   related: readonly RelatedSession[]
   currentTitle: string
   currentHarness: string
+  currentHarnessIcon?: string
   currentUsage: Usage | null
+  harnessResolver?: HarnessResolver
+  fromTree?: boolean
+  groupMemberships?: readonly ThreadGroupMembership[]
+  onSelectGroup?: (roomId: string) => void
   onSelect: (id: string) => void
   t: Translate
 }): ReactElement {
   const kindLabels = {
     subagent: 'relationSubagent',
+    delegation: 'relationDelegation',
+    handoff: 'relationHandoff',
     fork: 'relationFork',
     tree: 'relationTree',
     parent: 'relationParent',
+  } as const
+  const statusLabels = {
+    running: 'statusRunning',
+    waiting: 'statusWaiting',
+    idle: 'statusIdle',
   } as const
   const parents = related.filter((row) => row.role === 'parent')
   const children = related.filter((row) => row.role === 'child')
@@ -790,35 +799,46 @@ export const SessionNetworkCard = memo(function SessionNetworkCard({
         </span>
       }
     >
-      {related.length === 0 ? (
+      {related.length === 0 && (!groupMemberships || groupMemberships.length === 0) ? (
         <p className="ch-note">{t('noFamily')}</p>
-      ) : (
+      ) : related.length > 0 ? (
         <div className="ch-net-stage">
           {parents.length > 0 && (
             <>
               <div className="ch-net-tier">
-                {parents.map((row) => (
-                  <button
-                    key={`${row.role}:${row.id}`}
-                    type="button"
-                    className="ch-net-node ch-family-row"
-                    title={row.title || row.id}
-                    onClick={() => onSelect(row.id)}
-                  >
-                    <div className="ch-net-head">
-                      <span className="ch-net-av is-parent">{initialsOf(row.title || row.id)}</span>
-                      <b className="ch-net-title">{row.title || row.id}</b>
-                      <span className="ch-meta-tag">{t(kindLabels[row.kind])}</span>
-                    </div>
-                    <div className="ch-net-foot">
-                      <span>
-                        {t('parentConversation')}
-                        {row.harness ? ` · ${row.harness}` : ''}
-                      </span>
-                      <span aria-hidden="true">↗</span>
-                    </div>
-                  </button>
-                ))}
+                {parents.map((row) => {
+                  const desc = resolveHarnessDescriptor(row.harness, row.harnessName, harnessResolver)
+                  return (
+                    <button
+                      key={`${row.role}:${row.id}`}
+                      type="button"
+                      className="ch-net-node ch-family-row"
+                      title={row.title || row.id}
+                      onClick={() => onSelect(row.id)}
+                    >
+                      <div className="ch-net-head">
+                        <span className="ch-net-av is-parent">
+                          <HarnessIcon icon={desc.icon} size={13} />
+                        </span>
+                        <b className="ch-net-title">{row.title || row.id}</b>
+                        <span className="ch-meta-tag">{t(kindLabels[row.kind])}</span>
+                      </div>
+                      <div className="ch-net-foot">
+                        <span className="ch-net-meta-inline">
+                          {row.status && row.status !== 'unknown' && (
+                            <i
+                              className={`ch-state-dot is-${row.status}`}
+                              title={t(statusLabels[row.status])}
+                            />
+                          )}
+                          {t('parentConversation')} · {desc.name}
+                          {row.archived ? ` · ${t('statusArchived')}` : ''}
+                        </span>
+                        <span aria-hidden="true">↗</span>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
               <svg
                 className="ch-net-connector"
@@ -834,7 +854,9 @@ export const SessionNetworkCard = memo(function SessionNetworkCard({
           <div className="ch-net-tier">
             <div className="ch-net-node is-current">
               <div className="ch-net-head">
-                <span className="ch-net-av is-current">{initialsOf(currentHarness)}</span>
+                <span className="ch-net-av is-current">
+                  <HarnessIcon icon={currentHarnessIcon} size={13} />
+                </span>
                 <b className="ch-net-title" title={currentTitle}>
                   {currentTitle}
                 </b>
@@ -878,31 +900,87 @@ export const SessionNetworkCard = memo(function SessionNetworkCard({
                 )}
               </svg>
               <div className="ch-net-tier">
-                {children.map((row) => (
-                  <button
-                    key={`${row.role}:${row.id}`}
-                    type="button"
-                    className="ch-net-node ch-family-row is-child"
-                    title={row.title || row.id}
-                    onClick={() => onSelect(row.id)}
-                  >
-                    <div className="ch-net-head">
-                      <span className="ch-net-av is-child">{initialsOf(row.title || row.id)}</span>
-                      <b className="ch-net-title">{row.title || row.id}</b>
-                      <span className="ch-meta-tag">{t(kindLabels[row.kind])}</span>
-                    </div>
-                    <div className="ch-net-foot">
-                      <span>{row.harness ?? 'CodexHost'}</span>
-                      <span aria-hidden="true">↗</span>
-                    </div>
-                  </button>
-                ))}
+                {children.map((row) => {
+                  const desc = resolveHarnessDescriptor(row.harness, row.harnessName, harnessResolver)
+                  return (
+                    <button
+                      key={`${row.role}:${row.id}`}
+                      type="button"
+                      className="ch-net-node ch-family-row is-child"
+                      title={row.title || row.id}
+                      onClick={() => onSelect(row.id)}
+                    >
+                      <div className="ch-net-head">
+                        <span className="ch-net-av is-child">
+                          <HarnessIcon icon={desc.icon} size={13} />
+                        </span>
+                        <b className="ch-net-title">{row.title || row.id}</b>
+                        <span className="ch-meta-tag">{t(kindLabels[row.kind])}</span>
+                      </div>
+                      <div className="ch-net-foot">
+                        <span className="ch-net-meta-inline">
+                          {row.status && row.status !== 'unknown' && (
+                            <i
+                              className={`ch-state-dot is-${row.status}`}
+                              title={t(statusLabels[row.status])}
+                            />
+                          )}
+                          {desc.name}
+                          {row.archived ? ` · ${t('statusArchived')}` : ''}
+                        </span>
+                        <span aria-hidden="true">↗</span>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
             </>
           )}
         </div>
+      ) : null}
+      {groupMemberships && groupMemberships.length > 0 && (
+        <div className="ch-group-teammates">
+          {groupMemberships.map((membership) => (
+            <div key={membership.room.roomId}>
+              <div className="ch-group-teammates-head">
+                <span>
+                  {t('groupTeammatesTitle')} · <b>{membership.room.title}</b>
+                  {membership.isLeader ? ` (${t('groupLeader')})` : ''}
+                </span>
+                {onSelectGroup && (
+                  <button
+                    type="button"
+                    className="ch-mini-button"
+                    onClick={() => onSelectGroup(membership.room.roomId)}
+                  >
+                    {t('groupRoomView')} ↗
+                  </button>
+                )}
+              </div>
+              <div className="ch-group-teammates-list">
+                {membership.teammates.map((mate) => {
+                  const desc = resolveHarnessDescriptor(mate.harnessId, undefined, harnessResolver)
+                  const isMateLeader = membership.room.leaderMemberId === mate.memberId
+                  return (
+                    <button
+                      key={mate.memberId}
+                      type="button"
+                      className="ch-group-teammate-btn"
+                      onClick={() => onSelect(mate.threadId)}
+                    >
+                      <HarnessIcon icon={desc.icon} size={12} />
+                      <span>{mate.displayName}</span>
+                      {isMateLeader && <span className="ch-meta-tag is-leader">{t('groupLeader')}</span>}
+                      {mate.status === 'muted' && <span className="ch-meta-tag">{t('groupMuted')}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
-      <p className="ch-note">{t('familyScope')}</p>
+      <p className="ch-note">{t(fromTree ? 'treeScopeNote' : 'familyScope')}</p>
     </Card>
   )
 })

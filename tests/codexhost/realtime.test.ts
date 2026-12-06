@@ -87,3 +87,35 @@ test('dictionaries have complete keys and unsupported locales fall back to Engli
   assert.equal(translator('zh-CN')('title'), zh.title)
   assert.equal(translator('fr')('title'), en.title)
 })
+
+test('stream handles turn/completed, SSE data prefix and hello reset frames', async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  let invalidations = 0
+  const fetcher = (async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller
+      },
+    })
+    return new Response(body)
+  }) as typeof fetch
+  const stop = observeUsageChanges(
+    'a',
+    () => {
+      invalidations += 1
+    },
+    () => undefined,
+    fetcher,
+  )
+  await new Promise<void>((resolve) => queueMicrotask(resolve))
+  const encoder = new TextEncoder()
+  source.enqueue(
+    encoder.encode(
+      'data: {"type":"hello","version":1,"cursor":{"epoch":"ep-1","sequence":5},"reset":true}\n' +
+        '{"type":"changed","threadId":"a","method":"turn/completed","cursor":{"epoch":"ep-1","sequence":6}}\n',
+    ),
+  )
+  await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  stop()
+  assert.equal(invalidations, 2)
+})

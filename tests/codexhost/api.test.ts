@@ -630,3 +630,124 @@ test('historySince skips session/page when asOfSeq is unchanged and fetches when
   await assert.rejects(advanced.client.historySince('', signal(), 12), /session id/)
   await assert.rejects(advanced.client.historySince('session-a', signal(), -1), /throughSeq/)
 })
+
+test('session rows preserve harness display names, handoff metadata, roles, imports and running state', async () => {
+  const sourceId = '11111111-1111-4111-8111-111111111111'
+  const { client } = fixture(() => ({
+    items: [
+      row('session-rich', {
+        running: true,
+        projections: {
+          values: {
+            title: 'Continued thread',
+            harnessIdentity: { id: 'claude-code', name: 'Claude Code' },
+            roleSnapshot: { slug: 'reviewer', name: 'Code Reviewer' },
+            codexhostImportSource: { harnessId: 'codex', nativeSessionId: 'native-1' },
+            codexhostHandoff: {
+              sourceThreadId: sourceId,
+              sourceHarnessId: 'codex',
+              sourceHarnessLabel: 'Codex',
+              targetHarnessId: 'claude-code',
+              targetHarnessLabel: 'Claude Code',
+              totalTurns: 6,
+              boundaryTurnNumber: 4,
+              omittedTurns: 2,
+              createdAtMs: 1_765_000_000_000,
+            },
+          },
+        },
+      }),
+    ],
+    nextCursor: null,
+  }))
+  const { items } = await client.listSessions(null, signal())
+  assert.equal(items[0]?.harnessName, 'Claude Code')
+  assert.equal(items[0]?.running, true)
+  assert.equal(items[0]?.roleName, 'Code Reviewer')
+  assert.deepEqual(items[0]?.importSource, { harnessId: 'codex', nativeSessionId: 'native-1' })
+  assert.equal(items[0]?.handoff?.sourceThreadId, sourceId)
+  assert.equal(items[0]?.handoff?.boundaryTurnNumber, 4)
+})
+
+test('inspectUsage exact mode falls back cleanly on older Hosts that reject refresh param', async () => {
+  const { client, calls } = fixture(({ body }) => {
+    if (body.params?.refresh === 'exact') {
+      return Response.json(
+        { error: { code: -32602, message: 'Unrecognized key(s) in object: refresh' } },
+        { status: 400 },
+      )
+    }
+    return { threadId: 'thread-a', usage: { totalTokens: 42 } }
+  })
+  const result = await client.inspectUsage('thread-a', signal(), { exact: true })
+  assert.deepEqual(result, { threadId: 'thread-a', usage: { totalTokens: 42 } })
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[0]?.body.params, { threadId: 'thread-a', refresh: 'exact' })
+  assert.deepEqual(calls[1]?.body.params, { threadId: 'thread-a' })
+})
+
+test('readToolOutput loads full Host tool output and caps oversized payloads', async () => {
+  const ref = {
+    sessionId: 'session-a',
+    epoch: 'epoch-1',
+    turn: 1,
+    seq: 3,
+    callId: 'call-1',
+    part: 0,
+    version: 'sha256-abc',
+  }
+  const { client, calls } = fixture(() => ({ text: 'full output text' }))
+  assert.deepEqual(await client.readToolOutput(ref, signal()), {
+    text: 'full output text',
+    truncated: false,
+  })
+  assert.equal(calls[0]?.path, 'api/session/toolOutput')
+  assert.deepEqual(calls[0]?.body.payload?.args, ref)
+  const oversized = fixture(() => ({ text: 'z'.repeat(600_000) }))
+  const capped = await oversized.client.readToolOutput(ref, signal())
+  assert.equal(capped.truncated, true)
+  assert.equal(capped.text.length, 512_000)
+})
+
+test('usageStatistics parses Host machine statistics and degrades to null on older Hosts', async () => {
+  const totals = {
+    requests: 12,
+    inputTokens: 10000,
+    cachedInputTokens: 6000,
+    cacheWriteInputTokens: 1000,
+    cacheKnownInputTokens: 10000,
+    cacheHitCachedInputTokens: 6000,
+    cacheHitInputTokens: 10000,
+    outputTokens: 2000,
+    reasoningOutputTokens: 400,
+    costUsd: 0.45,
+    unpricedRequests: 0,
+    unmeteredRequests: 0,
+  }
+  const { client, calls } = fixture(() => ({
+    range: '7d',
+    from: '2026-11-30',
+    to: '2026-12-06',
+    reading: { complete: true, sources: 2, read: 2 },
+    failures: [],
+    modelLabels: [{ harness: 'codex', model: 'gpt-5', label: 'GPT-5' }],
+    credits: [],
+    totals,
+    daily: [{ date: '2026-12-06', harness: 'codex', ...totals }],
+    byHarness: [{ harness: 'codex', ...totals }],
+    byModel: [{ model: 'gpt-5', harnessPricedRequests: 0, ...totals }],
+    byProject: [{ project: '/repo/ch-context', ...totals }],
+  }))
+  const stats = await client.usageStatistics('7d', signal(), 'Asia/Shanghai')
+  assert.ok(stats)
+  assert.equal(stats.totals.requests, 12)
+  assert.equal(stats.modelLabels['gpt-5'], 'GPT-5')
+  assert.deepEqual(calls[0]?.body, {
+    method: 'codexhost/usage/statistics/get',
+    params: { range: '7d', timeZone: 'Asia/Shanghai' },
+  })
+  const legacy = fixture(() =>
+    Response.json({ error: { code: -32601, message: 'Method not found' } }, { status: 400 }),
+  )
+  assert.equal(await legacy.client.usageStatistics('7d', signal()), null)
+})

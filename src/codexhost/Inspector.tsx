@@ -19,11 +19,13 @@ import { pairedRecordIds, summarizeActivity, type ActivitySummary } from './acti
 import type { HistoryItem, SessionRow } from './api.ts'
 import { ContextCard, PerformanceCard, UsageCard } from './components.tsx'
 import { ContextStatsCard } from './ContextStatsCard.tsx'
+import type { ThreadGroupMembership } from './groups.ts'
+import type { HarnessResolver } from './harness.tsx'
 import type { useHistory, useUsage } from './hooks.ts'
 import type { Translate } from './i18n.ts'
 import { RecordBrowser } from './RecordBrowser.tsx'
 import { buildRecordIndex, filterIndexedRecords, type RecordFilter } from './record-index.ts'
-import { relatedSessions } from './relationships.ts'
+import { relatedSessions, type ThreadTreeSnapshot } from './relationships.ts'
 
 const EMPTY_ITEMS: readonly HistoryItem[] = []
 type DockTab = 'all' | 'files' | 'commands' | 'network'
@@ -44,11 +46,17 @@ export function Inspector({
   history,
   summary: providedSummary,
   rows,
+  tree,
+  groupMemberships,
+  harnessResolver,
+  locale = 'en',
   selected,
   currentTitle,
   currentHarness,
+  currentHarnessIcon,
   scrollContainerRef,
   onHeroVisibility,
+  onSelectGroup,
   onSelect,
   retry,
   t,
@@ -57,11 +65,17 @@ export function Inspector({
   history: ReturnType<typeof useHistory>
   summary?: ActivitySummary | null
   rows: readonly SessionRow[]
+  tree?: ThreadTreeSnapshot | null
+  groupMemberships?: readonly ThreadGroupMembership[]
+  harnessResolver?: HarnessResolver
+  locale?: string
   selected: string
   currentTitle: string
   currentHarness: string
+  currentHarnessIcon?: string
   scrollContainerRef?: RefObject<HTMLDivElement | null>
   onHeroVisibility?: (hidden: boolean) => void
+  onSelectGroup?: (roomId: string) => void
   onSelect: (id: string) => void
   retry: () => void
   t: Translate
@@ -105,7 +119,7 @@ export function Inspector({
     [providedSummary, history.page],
   )
   const summary = providedSummary !== undefined ? providedSummary : fallbackSummary
-  const related = useMemo(() => relatedSessions(rows, selected), [rows, selected])
+  const related = useMemo(() => relatedSessions(rows, selected, tree), [rows, selected, tree])
   const items = history.page?.items ?? EMPTY_ITEMS
   const pairs = useMemo(() => pairedRecordIds(items), [items])
   const toolByRecord = useMemo(() => {
@@ -255,6 +269,7 @@ export function Inspector({
             usage={usage.usage}
             samples={usage.samples}
             harness={currentHarness}
+            harnessIcon={currentHarnessIcon}
             items={items}
             summary={summary}
             onFocusRecord={selectRecord}
@@ -264,7 +279,13 @@ export function Inspector({
       </div>
 
       <div className="ch-pair-grid">
-        <UsageCard usage={usage.usage} t={t} />
+        <UsageCard
+          usage={usage.usage}
+          accountCredits={usage.accountCredits}
+          accountBalance={usage.accountBalance}
+          locale={locale}
+          t={t}
+        />
         <PerformanceCard
           usage={usage.usage}
           items={items}
@@ -367,7 +388,12 @@ export function Inspector({
           related={related}
           currentTitle={currentTitle}
           currentHarness={currentHarness}
+          currentHarnessIcon={currentHarnessIcon}
           currentUsage={usage.usage}
+          harnessResolver={harnessResolver}
+          fromTree={Boolean(tree)}
+          groupMemberships={groupMemberships}
+          onSelectGroup={onSelectGroup}
           onSelect={onSelect}
           t={t}
         />

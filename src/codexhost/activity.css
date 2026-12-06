@@ -709,3 +709,28 @@
 @container (max-width:600px) {
   .ch-file-right .ch-fa-time, .ch-cmd-time { display: none; }
 }
+.ch-net-meta-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-state-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-muted);
+}
+.ch-state-dot.is-running { background: var(--ch-green); }
+.ch-state-dot.is-waiting { background: var(--ch-amber); }
+.ch-state-dot.is-idle { background: var(--ch-muted-2); }
+.ch-meta-tag.is-handoff {
+  background: var(--ch-pill-active-bg);
+  color: var(--ch-pill-active-fg);
+  border-color: var(--ch-pill-active-border);
+}
