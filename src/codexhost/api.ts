@@ -1,13 +1,49 @@
+import {
+  isGroupRoomId,
+  parseGroupMemory,
+  parseGroupRoomDetail,
+  parseGroupRoomsList,
+  type GroupMemorySnapshot,
+  type GroupRoom,
+  type GroupRoomDetail,
+} from './groups.ts'
+import {
+  parseUsageStatistics,
+  type HostUsageStatistics,
+  type UsageStatisticsRange,
+} from './usage-statistics.ts'
+
+export interface ThreadHandoffInfo {
+  sourceThreadId: string
+  sourceHarnessId: string
+  sourceHarnessLabel?: string
+  sourceModel?: string
+  targetHarnessId: string
+  targetHarnessLabel?: string
+  targetModel?: string
+  totalTurns: number
+  boundaryTurnNumber: number
+  omittedTurns: number
+  createdAtMs: number
+}
+
 export interface SessionRow {
   id: string
   title: string
   harness?: string
+  harnessName?: string
   cwd?: string
   updatedAt?: number
+  running?: boolean
+  blank?: boolean
+  remoteHost?: string
+  roleName?: string
   parentId?: string
   origin?: 'subagent'
   treeParentId?: string
   forkParentId?: string
+  handoff?: ThreadHandoffInfo
+  importSource?: { harnessId: string; nativeSessionId: string }
 }
 
 export interface SessionPage {
@@ -18,6 +54,22 @@ export interface SessionPage {
 export interface NonTextBlockSummary {
   type: string
   count: number
+}
+
+export interface HostToolOutputReference {
+  sessionId: string
+  epoch: string
+  turn: number
+  seq: number
+  callId: string
+  part: number
+  version: string
+}
+
+export interface HostToolOutputPreview {
+  reference: HostToolOutputReference
+  length: number
+  bytes: number
 }
 
 export interface HistoryItem {
@@ -37,6 +89,7 @@ export interface HistoryItem {
   isError?: boolean
   clipped?: boolean
   hostPreview?: boolean
+  hostOutputPreviews?: HostToolOutputPreview[]
   textTruncated?: boolean
   contentUnavailable?: boolean
 }
@@ -54,6 +107,7 @@ type ObjectValue = Record<string, unknown>
 
 const MAX_ITEMS = 200
 const MAX_TEXT = 8_000
+const MAX_FULL_TOOL_OUTPUT = 512_000
 let requestSequence = 0
 
 function object(value: unknown, label: string): ObjectValue {
@@ -103,28 +157,124 @@ function remoteError(value: unknown): string | undefined {
   return typeof error.message === 'string' ? `${error.message.slice(0, 500)}${code}` : undefined
 }
 
+function nonBlankOptional(value: unknown, maxLength = 256): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= maxLength ? trimmed : undefined
+}
+
+function handoffInfoOf(value: unknown): ThreadHandoffInfo | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as ObjectValue
+  const sourceThreadId = nonBlankOptional(raw.sourceThreadId, 256)
+  const sourceHarnessId = nonBlankOptional(raw.sourceHarnessId, 128)
+  const targetHarnessId = nonBlankOptional(raw.targetHarnessId, 128)
+  const totalTurns =
+    typeof raw.totalTurns === 'number' && Number.isSafeInteger(raw.totalTurns) && raw.totalTurns >= 1
+      ? raw.totalTurns
+      : undefined
+  const boundaryTurnNumber =
+    typeof raw.boundaryTurnNumber === 'number' &&
+    Number.isSafeInteger(raw.boundaryTurnNumber) &&
+    raw.boundaryTurnNumber >= 1
+      ? raw.boundaryTurnNumber
+      : undefined
+  const omittedTurns =
+    typeof raw.omittedTurns === 'number' &&
+    Number.isSafeInteger(raw.omittedTurns) &&
+    raw.omittedTurns >= 0
+      ? raw.omittedTurns
+      : undefined
+  const createdAtMs =
+    typeof raw.createdAtMs === 'number' &&
+    Number.isSafeInteger(raw.createdAtMs) &&
+    raw.createdAtMs >= 0
+      ? raw.createdAtMs
+      : undefined
+  if (
+    !sourceThreadId ||
+    !sourceHarnessId ||
+    !targetHarnessId ||
+    totalTurns === undefined ||
+    boundaryTurnNumber === undefined ||
+    omittedTurns === undefined ||
+    createdAtMs === undefined
+  )
+    return undefined
+  const sourceHarnessLabel = nonBlankOptional(raw.sourceHarnessLabel, 256)
+  const sourceModel = nonBlankOptional(raw.sourceModel, 512)
+  const targetHarnessLabel = nonBlankOptional(raw.targetHarnessLabel, 256)
+  const targetModel = nonBlankOptional(raw.targetModel, 512)
+  return {
+    sourceThreadId,
+    sourceHarnessId,
+    targetHarnessId,
+    totalTurns,
+    boundaryTurnNumber,
+    omittedTurns,
+    createdAtMs,
+    ...(sourceHarnessLabel ? { sourceHarnessLabel } : {}),
+    ...(sourceModel ? { sourceModel } : {}),
+    ...(targetHarnessLabel ? { targetHarnessLabel } : {}),
+    ...(targetModel ? { targetModel } : {}),
+  }
+}
+
 function sessionRow(value: unknown): SessionRow {
   const row = object(value, 'session row')
   const projections = object(row.projections, 'session projections')
   const values = object(projections.values, 'session projection values')
+  const harnessIdentity =
+    values.harnessIdentity == null ? null : object(values.harnessIdentity, 'harness identity')
   const harness =
-    values.harnessIdentity == null
-      ? undefined
-      : optionalString(object(values.harnessIdentity, 'harness identity').id, 'harness id')
+    harnessIdentity == null ? undefined : optionalString(harnessIdentity.id, 'harness id')
+  const harnessName =
+    harnessIdentity == null ? undefined : nonBlankOptional(harnessIdentity.name, 128)
   const cwd = optionalString(row.cwd, 'session cwd')
   const updatedAt = optionalNumber(row.updatedAt, 'session updatedAt')
   const parentId = optionalString(row.parentSessionId, 'parent session id')
   const treeParentId = optionalString(values.threadTreeParent, 'thread tree parent')
   const forkParentId = optionalString(values.archiveForkParent, 'fork parent')
+  const remoteObj =
+    values.remoteHost && typeof values.remoteHost === 'object' && !Array.isArray(values.remoteHost)
+      ? (values.remoteHost as ObjectValue)
+      : undefined
+  const remoteHost =
+    nonBlankOptional(remoteObj?.displayName, 128) ?? nonBlankOptional(remoteObj?.hostId, 128)
+  const roleObj =
+    values.roleSnapshot &&
+    typeof values.roleSnapshot === 'object' &&
+    !Array.isArray(values.roleSnapshot)
+      ? (values.roleSnapshot as ObjectValue)
+      : undefined
+  const roleName = nonBlankOptional(roleObj?.name, 128) ?? nonBlankOptional(roleObj?.slug, 128)
+  const handoff = handoffInfoOf(values.codexhostHandoff)
+  const importObj =
+    values.codexhostImportSource &&
+    typeof values.codexhostImportSource === 'object' &&
+    !Array.isArray(values.codexhostImportSource)
+      ? (values.codexhostImportSource as ObjectValue)
+      : undefined
+  const importHarness = nonBlankOptional(importObj?.harnessId, 128)
+  const importSession = nonBlankOptional(importObj?.nativeSessionId, 256)
   return {
     id: identity(row.sessionId, 'session id'),
     title: optionalString(values.title, 'session title') ?? '',
     ...(harness === undefined ? {} : { harness }),
+    ...(harnessName === undefined ? {} : { harnessName }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(row.running === true ? { running: true } : {}),
+    ...(row.blank === true ? { blank: true } : {}),
+    ...(remoteHost === undefined ? {} : { remoteHost }),
+    ...(roleName === undefined ? {} : { roleName }),
     ...(parentId === undefined ? {} : { parentId }),
     ...(treeParentId === undefined ? {} : { treeParentId }),
     ...(forkParentId === undefined ? {} : { forkParentId }),
+    ...(handoff === undefined ? {} : { handoff }),
+    ...(importHarness && importSession
+      ? { importSource: { harnessId: importHarness, nativeSessionId: importSession } }
+      : {}),
     ...(row.origin === 'subagent' ? { origin: 'subagent' as const } : {}),
   }
 }
@@ -154,6 +304,7 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
   let toolName: string | undefined
   let argumentsText: string | undefined
   let isError: boolean | undefined
+  const hostOutputPreviews: HostToolOutputPreview[] = []
   const metadataId = (value: unknown): string | undefined =>
     typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : undefined
   if (type === 'tool/result' && data.meta != null) {
@@ -169,6 +320,40 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
         clipped = true
         hostPreview = true
         contentUnavailable = true
+        if (
+          typeof reference.epoch === 'string' &&
+          reference.epoch.length > 0 &&
+          typeof reference.turn === 'number' &&
+          Number.isSafeInteger(reference.turn) &&
+          reference.turn >= 0 &&
+          typeof reference.callId === 'string' &&
+          reference.callId.length > 0 &&
+          typeof reference.part === 'number' &&
+          Number.isSafeInteger(reference.part) &&
+          reference.part >= 0 &&
+          typeof reference.version === 'string' &&
+          reference.version.length > 0 &&
+          typeof preview.length === 'number' &&
+          Number.isSafeInteger(preview.length) &&
+          preview.length >= 0 &&
+          typeof preview.bytes === 'number' &&
+          Number.isSafeInteger(preview.bytes) &&
+          preview.bytes >= 0
+        ) {
+          hostOutputPreviews.push({
+            reference: {
+              sessionId,
+              epoch: reference.epoch,
+              turn: reference.turn,
+              seq,
+              callId: reference.callId,
+              part: reference.part,
+              version: reference.version,
+            },
+            length: preview.length,
+            bytes: preview.bytes,
+          })
+        }
       }
     }
   }
@@ -252,6 +437,7 @@ function historyItem(value: unknown, sessionId: string): HistoryItem {
     ...(time === undefined ? {} : { time }),
     ...(clipped ? { clipped: true } : {}),
     ...(hostPreview ? { hostPreview: true } : {}),
+    ...(hostOutputPreviews.length > 0 ? { hostOutputPreviews } : {}),
     ...(textTruncated ? { textTruncated: true } : {}),
     ...(contentUnavailable ? { contentUnavailable: true } : {}),
   }
@@ -363,16 +549,38 @@ export class CodexHostClient {
     return result.value
   }
 
-  async inspectUsage(threadId: string, signal: AbortSignal): Promise<unknown> {
+  async inspectUsage(
+    threadId: string,
+    signal: AbortSignal,
+    options?: { exact?: boolean },
+  ): Promise<unknown> {
     identity(threadId, 'thread id')
-    const envelope = await this.post(
-      'api/ch/v1/rpc',
-      {
-        method: 'codexhost/thread/usage/inspect',
-        params: { threadId },
-      },
-      signal,
-    )
+    const fetchWith = async (exact: boolean): Promise<ObjectValue> =>
+      this.post(
+        'api/ch/v1/rpc',
+        {
+          method: 'codexhost/thread/usage/inspect',
+          params: exact ? { threadId, refresh: 'exact' } : { threadId },
+        },
+        signal,
+      )
+    let envelope: ObjectValue
+    if (options?.exact) {
+      try {
+        envelope = await fetchWith(true)
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        const message = error instanceof Error ? error.message : String(error)
+        if (/HTTP 400|-32602|unrecognized|invalid/iu.test(message)) {
+          envelope = await fetchWith(false)
+        } else {
+          throw error
+        }
+      }
+    } else {
+      envelope = await fetchWith(false)
+    }
     const result = object(envelope.result, 'usage result')
     if (result.threadId !== threadId)
       throw new Error('Invalid usage result: thread identity mismatch')
@@ -383,6 +591,111 @@ export class CodexHostClient {
       throw new Error('Invalid usage result: expected a usage snapshot or null')
     }
     return result
+  }
+
+  async readToolOutput(
+    reference: HostToolOutputReference,
+    signal: AbortSignal,
+  ): Promise<{ text: string; truncated: boolean }> {
+    identity(reference.sessionId, 'session id')
+    identity(reference.epoch, 'epoch')
+    identity(reference.callId, 'call id')
+    identity(reference.version, 'version')
+    sequence(reference.seq, 'seq')
+    sequence(reference.turn, 'turn')
+    sequence(reference.part, 'part')
+    const result = object(
+      await this.sessionRpc('session/toolOutput', { ...reference }, signal),
+      'tool output result',
+    )
+    const rawText = string(result.text, 'tool output text')
+    const truncated = rawText.length > MAX_FULL_TOOL_OUTPUT
+    return {
+      text: truncated ? rawText.slice(0, MAX_FULL_TOOL_OUTPUT) : rawText,
+      truncated,
+    }
+  }
+
+  async usageStatistics(
+    range: UsageStatisticsRange,
+    signal: AbortSignal,
+    timeZone?: string,
+  ): Promise<HostUsageStatistics | null> {
+    try {
+      const envelope = await this.post(
+        'api/ch/v1/rpc',
+        {
+          method: 'codexhost/usage/statistics/get',
+          params: timeZone ? { range, timeZone } : { range },
+        },
+        signal,
+      )
+      return parseUsageStatistics(envelope.result)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      const message = error instanceof Error ? error.message : String(error)
+      if (/-32601|not found|unknown method|unsupported|unavailable|HTTP 404/iu.test(message)) {
+        return null
+      }
+      throw error
+    }
+  }
+
+  private async groupRpc(
+    method: string,
+    args: ObjectValue,
+    signal: AbortSignal,
+  ): Promise<unknown | null> {
+    const isUnsupported = (error: unknown): boolean => {
+      const message = error instanceof Error ? error.message : String(error)
+      return /-32601|not found|unknown method|unknown group room method|unsupported|unavailable|HTTP 404|HTTP 405/iu.test(
+        message,
+      )
+    }
+    try {
+      return await this.sessionRpc(method, args, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      if (!isUnsupported(error)) throw error
+    }
+    try {
+      const envelope = await this.post('api/ch/v1/rpc', { method, params: args }, signal)
+      return envelope.result
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      if (isUnsupported(error)) return null
+      throw error
+    }
+  }
+
+  async listGroupRooms(signal: AbortSignal): Promise<GroupRoom[] | null> {
+    const value = await this.groupRpc('codexhost/groups/list', {}, signal)
+    if (value === null) return null
+    return parseGroupRoomsList(value)
+  }
+
+  async getGroupRoom(
+    roomId: string,
+    signal: AbortSignal,
+    options?: { limit?: number; beforeSeq?: number },
+  ): Promise<GroupRoomDetail | null> {
+    if (!isGroupRoomId(roomId)) throw new Error('Invalid group room id')
+    const args: ObjectValue = { roomId }
+    if (options?.limit !== undefined) args.limit = options.limit
+    if (options?.beforeSeq !== undefined) args.beforeSeq = options.beforeSeq
+    const value = await this.groupRpc('codexhost/groups/get', args, signal)
+    if (value === null) return null
+    return parseGroupRoomDetail(value)
+  }
+
+  async readGroupMemory(roomId: string, signal: AbortSignal): Promise<GroupMemorySnapshot | null> {
+    if (!isGroupRoomId(roomId)) throw new Error('Invalid group room id')
+    const value = await this.groupRpc('codexhost/groups/memory/read', { roomId }, signal)
+    if (value === null) return null
+    return parseGroupMemory(value)
   }
 
   async historySince(

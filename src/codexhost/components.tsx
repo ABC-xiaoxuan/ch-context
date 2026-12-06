@@ -13,8 +13,17 @@ import type { ActivitySummary } from './activity.ts'
 import type { HistoryItem } from './api.ts'
 import { computeWindowDiagnostics } from './diagnostics.ts'
 import { formatCredits, formatUsd } from './format.ts'
+import { HarnessIcon } from './harness.tsx'
 import type { Translate } from './i18n.ts'
-import { occupancyOf, tokenParts, type Sample, type Usage } from './model.ts'
+import {
+  occupancyOf,
+  tokenParts,
+  type AccountBalance,
+  type AccountCredits,
+  type Sample,
+  type Usage,
+} from './model.ts'
+import { QuotaStrip } from './QuotaStrip.tsx'
 import { summarizeCharsByKind } from './timeline-model.ts'
 
 export function Icon({ size = 20 }: { size?: number }): ReactElement {
@@ -169,6 +178,7 @@ export const ContextCard = memo(function ContextCard({
   usage,
   samples,
   harness,
+  harnessIcon,
   items = EMPTY_ITEMS,
   summary = null,
   onFocusRecord,
@@ -177,6 +187,7 @@ export const ContextCard = memo(function ContextCard({
   usage: Usage | null
   samples: readonly Sample[]
   harness: string
+  harnessIcon?: string
   items?: readonly HistoryItem[]
   summary?: ActivitySummary | null
   onFocusRecord?: (id: string) => void
@@ -201,8 +212,8 @@ export const ContextCard = memo(function ContextCard({
       title={t('context')}
       className={`ch-context-card is-${tone}`}
       aside={
-        <span className="ch-card-rate" title={t('limitsNote')}>
-          {t('source')} · <b>{harness}</b>
+        <span className="ch-card-rate ch-source-badge" title={t('limitsNote')}>
+          {t('source')} · <HarnessIcon icon={harnessIcon} size={13} /> <b>{harness}</b>
         </span>
       }
     >
@@ -311,9 +322,15 @@ const PART_COLORS = {
 
 export const UsageCard = memo(function UsageCard({
   usage,
+  accountCredits,
+  accountBalance,
+  locale = 'en',
   t,
 }: {
   usage: Usage | null
+  accountCredits?: AccountCredits
+  accountBalance?: AccountBalance
+  locale?: string
   t: Translate
 }): ReactElement {
   const [hover, setHover] = useState<string | null>(null)
@@ -423,6 +440,13 @@ export const UsageCard = memo(function UsageCard({
         </div>
       </div>
       {lowerBound && <p className="ch-note">{t('partialPrice')}</p>}
+      <QuotaStrip
+        usage={usage}
+        accountCredits={accountCredits}
+        accountBalance={accountBalance}
+        locale={locale}
+        t={t}
+      />
     </Card>
   )
 })
@@ -457,8 +481,16 @@ export const PerformanceCard = memo(function PerformanceCard({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [focusedIdx, setFocusedIdx] = useState<number | null>(null)
   const [hoverKind, setHoverKind] = useState<string | null>(null)
-  const tps = usage?.outputTokensPerSecond ?? usage?.sessionOutputTokensPerSecond
-  const tpsLabel = usage?.outputTokensPerSecond !== undefined ? t('tps') : t('avgTps')
+  const tps =
+    usage?.outputTokensPerSecond ??
+    usage?.apiOutputTokensPerSecond ??
+    usage?.sessionOutputTokensPerSecond
+  const tpsLabel =
+    usage?.outputTokensPerSecond !== undefined
+      ? t('tps')
+      : usage?.apiOutputTokensPerSecond !== undefined
+        ? t('apiTps')
+        : t('avgTps')
   const midIndex = Math.floor(items.length / 2)
   const { totalChars, charsByKind } = useMemo(() => summarizeCharsByKind(items), [items])
   const payloadParts = useMemo(
@@ -594,7 +626,15 @@ export const PerformanceCard = memo(function PerformanceCard({
       </div>
 
       <dl className="ch-performance ch-perf-inline">
-        <Metric label={t('tps')} value={usage?.outputTokensPerSecond} suffix="tok/s" />
+        <Metric
+          label={
+            usage?.outputTokensPerSecond !== undefined || usage?.apiOutputTokensPerSecond === undefined
+              ? t('tps')
+              : t('apiTps')
+          }
+          value={usage?.outputTokensPerSecond ?? usage?.apiOutputTokensPerSecond}
+          suffix="tok/s"
+        />
         <Metric label={t('avgTps')} value={usage?.sessionOutputTokensPerSecond} suffix="tok/s" />
         <Metric
           label={t('ttft')}

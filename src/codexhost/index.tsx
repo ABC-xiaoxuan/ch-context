@@ -11,6 +11,7 @@ import timelineStyles from './timeline.css'
 import inspectorStyles from './inspector.css'
 import activityStyles from './activity.css'
 import richTextStyles from './richtext.css'
+import groupStyles from './groups.css'
 import surfaceStyles from './legacy-surface.css'
 
 export const name = 'ch-context'
@@ -66,6 +67,8 @@ export function apply(ctx: ClientContext): void {
       activityStyles +
       '\n' +
       richTextStyles +
+      '\n' +
+      groupStyles +
       '\n' +
       surfaceStyles
     document.head.appendChild(tag)

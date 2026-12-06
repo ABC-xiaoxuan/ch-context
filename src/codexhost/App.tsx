@@ -2,21 +2,29 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, t
 import { summarizeActivity } from './activity.ts'
 import { CodexHostClient, type HistoryItem, type SessionRow } from './api.ts'
 import { Icon } from './components.tsx'
+import { GroupInspector } from './GroupInspector.tsx'
+import { useGroupMembersUsage, useGroupRoomDetail, useGroupRooms } from './group-hooks.ts'
+import { findRoomsForThread, type GroupMember } from './groups.ts'
 import { Inspector } from './Inspector.tsx'
 import { Overview } from './Overview.tsx'
 import {
   useCurrentSession,
+  useHarnessResolver,
   useHistory,
+  useHostUsageStatistics,
   useLocale,
   useOverviewUsage,
   useSessions,
+  useThreadTree,
   useUsage,
   type ViewContext,
 } from './hooks.ts'
 import { fmt } from '../client/format.ts'
+import { HarnessIcon, resolveHarnessDescriptor } from './harness.tsx'
 import { isThreadId, occupancyOf, recordOf } from './model.ts'
 import { translator } from './i18n.ts'
 import { relatedSessions } from './relationships.ts'
+import type { UsageStatisticsRange } from './usage-statistics.ts'
 import {
   buildDiagnosticJson,
   buildDiagnosticMarkdown,
@@ -40,6 +48,7 @@ export interface AppProps {
   sessionId?: string
   projection?: unknown
   embedded?: boolean
+  surfaceKind?: 'default' | 'right-sidebar'
   palette?: PaletteTheme
   density?: DensityMode
   font?: FontPreset
@@ -53,6 +62,7 @@ export function App({
   sessionId,
   projection,
   embedded = false,
+  surfaceKind = 'default',
   palette = 'crisp',
   density = 'comfortable',
   font = 'modern',
@@ -61,19 +71,31 @@ export function App({
   headerActions,
 }: AppProps): ReactElement {
   const surface = useRef<HTMLDivElement>(null)
-  useConversationSurface(surface, embedded)
+  useConversationSurface(surface, embedded && surfaceKind === 'default')
   useEffect(() => acquireBundledFonts(surface.current?.ownerDocument), [])
   const locale = useLocale(ctx)
   const t = useMemo(() => translator(locale), [locale])
   const current = useCurrentSession(ctx)
+  const threadTree = useThreadTree(ctx)
+  const harnessResolver = useHarnessResolver(ctx)
+  const [hostStatsRange, setHostStatsRange] = useState<UsageStatisticsRange>('7d')
   const [picked, setPicked] = useState<string | undefined>()
+  const [selectedGroupId, setSelectedGroupId] = useState<string | undefined>()
   const [chooserOpen, setChooserOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [heroHidden, setHeroHidden] = useState(false)
-  const [mode, setMode] = useState<'overview' | 'inspector'>('inspector')
+  const [mode, setMode] = useState<'overview' | 'inspector' | 'group'>('inspector')
   const candidate = sessionId ?? picked ?? current
   const selected = isThreadId(candidate) ? candidate : undefined
-  const activeView = embedded ? 'inspector' : selected ? mode : 'overview'
+  const activeView = embedded
+    ? 'inspector'
+    : mode === 'group' && selectedGroupId
+      ? 'group'
+      : selected
+        ? mode === 'group'
+          ? 'inspector'
+          : mode
+        : 'overview'
   const [revision, setRevision] = useState(0)
   const [cursors, setCursors] = useState<(string | null)[]>([null])
   const [pageIndex, setPageIndex] = useState(0)
@@ -110,7 +132,16 @@ export function App({
   }, [list.page?.items, extraRows])
   const overviewEnabled = !embedded && activeView === 'overview'
   const inspectorEnabled = activeView === 'inspector'
+  const groupViewEnabled = !embedded && activeView === 'group' && Boolean(selectedGroupId)
   const overviewUsage = useOverviewUsage(listRows, overviewEnabled, revision)
+  const hostStats = useHostUsageStatistics(hostStatsRange, overviewEnabled, revision)
+  const groupRooms = useGroupRooms(overviewEnabled || inspectorEnabled, revision)
+  const groupDetail = useGroupRoomDetail(selectedGroupId, groupViewEnabled, revision)
+  const groupMembersUsage = useGroupMembersUsage(groupDetail.room, groupViewEnabled, revision)
+  const selectedMemberships = useMemo(
+    () => (selected ? findRoomsForThread(groupRooms.rooms, selected) : []),
+    [groupRooms.rooms, selected],
+  )
   const usage = useUsage(selected, projection, revision, inspectorEnabled)
   const history = useHistory(selected, revision, usage.snapshotSequence || null, inspectorEnabled)
   const historyItems = history.page?.items ?? EMPTY_ITEMS
@@ -150,6 +181,30 @@ export function App({
       setChooserOpen(false)
     },
     [embedded, ctx],
+  )
+  const selectGroup = useCallback((roomId: string): void => {
+    setSelectedGroupId(roomId)
+    setMode('group')
+    setChooserOpen(false)
+  }, [])
+  const inspectGroupMember = useCallback(
+    (member: GroupMember): void => {
+      setPicked(member.threadId)
+      setMode('inspector')
+    },
+    [],
+  )
+  const openMemberThread = useCallback(
+    (threadId: string): void => {
+      const workspace = recordOf(ctx.get('uiWorkspace'))
+      if (typeof workspace?.openSession === 'function') {
+        workspace.openSession(threadId)
+        return
+      }
+      setPicked(threadId)
+      setMode('inspector')
+    },
+    [ctx],
   )
   const onPrevPage = useCallback(() => setPageIndex((value) => Math.max(0, value - 1)), [])
   const nextCursor = extraCursor !== undefined ? extraCursor : (list.page?.nextCursor ?? null)
@@ -192,8 +247,18 @@ export function App({
     }
   }
   const workspaceName = row?.cwd?.split(/[\\/]/).filter(Boolean).at(-1)
-  const currentTitle = row?.title || selected || t('noSession')
-  const currentHarness = row?.harness ?? 'CodexHost'
+  const treeNode = selected ? threadTree?.nodes[selected] : undefined
+  const currentTitle = row?.title || treeNode?.title || selected || t('noSession')
+  const harnessDesc = useMemo(
+    () =>
+      resolveHarnessDescriptor(
+        row?.harness ?? treeNode?.harnessId,
+        row?.harnessName,
+        harnessResolver,
+      ),
+    [row?.harness, row?.harnessName, treeNode?.harnessId, harnessResolver],
+  )
+  const currentHarness = harnessDesc.name
   const buildReportInput = () => ({
     threadId: selected ?? '',
     title: currentTitle,
@@ -203,7 +268,7 @@ export function App({
     usage: usage.usage,
     summary,
     items: historyItems,
-    related: selected ? relatedSessions(listRows, selected) : [],
+    related: selected ? relatedSessions(listRows, selected, threadTree) : [],
   })
   const copyReportMarkdown = async (): Promise<void> => {
     if (!selected) return
@@ -241,7 +306,7 @@ export function App({
   return (
     <div
       ref={surface}
-      className={`ch-context ${embedded ? 'ch-embedded' : ''}`}
+      className={`ch-context ${embedded ? 'ch-embedded' : ''} ${surfaceKind === 'right-sidebar' ? 'ch-right-sidebar' : ''}`}
       data-ch-palette={palette}
       data-ch-density={density}
       data-ch-font={font}
@@ -271,6 +336,29 @@ export function App({
               </div>
             </div>
             {headerMeta}
+            {selected && row?.handoff && (
+              <span
+                className="ch-meta-tag is-handoff"
+                title={`${t('handoffFrom')} ${row.handoff.sourceHarnessLabel ?? row.handoff.sourceHarnessId} (${row.handoff.boundaryTurnNumber}/${row.handoff.totalTurns})`}
+              >
+                {t('handoffBadge')} · {row.handoff.sourceHarnessLabel ?? row.handoff.sourceHarnessId}
+              </span>
+            )}
+            {selected && row?.roleName && <span className="ch-meta-tag">{row.roleName}</span>}
+            {!embedded &&
+              selected &&
+              activeView === 'inspector' &&
+              selectedMemberships.slice(0, 2).map((membership) => (
+                <button
+                  key={membership.room.roomId}
+                  type="button"
+                  className="ch-mini-button ch-group-back-btn"
+                  title={`${t('groupBadge')}: ${membership.room.title}`}
+                  onClick={() => selectGroup(membership.room.roomId)}
+                >
+                  {t('groupBadge')} · {membership.room.title}
+                </button>
+              ))}
             {!embedded && (
               <>
                 <span className="ch-divider-v" aria-hidden="true" />
@@ -297,6 +385,17 @@ export function App({
                   >
                     {t('inspectorView')}
                   </button>
+                  {selectedGroupId && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeView === 'group'}
+                      className={activeView === 'group' ? 'is-active' : ''}
+                      onClick={() => setMode('group')}
+                    >
+                      {t('groupRoomView')}
+                    </button>
+                  )}
                 </div>
                 <details
                   className="ch-session-picker"
@@ -304,7 +403,10 @@ export function App({
                   onToggle={(event) => setChooserOpen(event.currentTarget.open)}
                 >
                   <summary title={currentTitle}>
-                    <span className="ch-meta-tag ch-session-harness">{currentHarness}</span>
+                    <span className="ch-meta-tag ch-session-harness ch-harness-tag">
+                      <HarnessIcon icon={harnessDesc.icon} size={12} />
+                      {currentHarness}
+                    </span>
                     <strong>{row?.title || (selected ? t('following') : t('noSession'))}</strong>
                     {workspaceName && <span className="ch-meta-tag is-muted">{workspaceName}</span>}
                     <small aria-hidden="true">▾</small>
@@ -497,15 +599,50 @@ export function App({
             <button
               type="button"
               className="ch-button"
-              disabled={activeView === 'overview' ? list.loading : usage.loading}
+              disabled={
+                activeView === 'overview'
+                  ? list.loading
+                  : activeView === 'group'
+                    ? groupDetail.loading
+                    : usage.loading
+              }
               onClick={refresh}
             >
-              {t((activeView === 'overview' ? list.loading : usage.loading) ? 'loading' : 'refresh')}
+              {t(
+                (
+                  activeView === 'overview'
+                    ? list.loading
+                    : activeView === 'group'
+                      ? groupDetail.loading
+                      : usage.loading
+                )
+                  ? 'loading'
+                  : 'refresh',
+              )}
             </button>
           </div>
         </header>
 
-        {activeView === 'overview' ? (
+        {activeView === 'group' && selectedGroupId ? (
+          <GroupInspector
+            room={groupDetail.room}
+            messages={groupDetail.messages}
+            hasMore={groupDetail.hasMore}
+            memory={groupDetail.memory}
+            memoryLoading={groupDetail.memoryLoading}
+            loading={groupDetail.loading}
+            loadingOlder={groupDetail.loadingOlder}
+            error={groupDetail.error}
+            memberUsage={groupMembersUsage.byThreadId}
+            memberUsageLoading={groupMembersUsage.loading}
+            harnessResolver={harnessResolver}
+            onInspectMember={inspectGroupMember}
+            onOpenMemberThread={openMemberThread}
+            onLoadEarlier={groupDetail.loadEarlier}
+            onRetry={refresh}
+            t={t}
+          />
+        ) : activeView === 'overview' ? (
           <Overview
             rows={listRows}
             usageById={overviewUsage}
@@ -516,6 +653,12 @@ export function App({
             pageIndex={pageIndex}
             hasNext={Boolean(nextCursor)}
             locale={locale}
+            hostStats={hostStats}
+            hostStatsRange={hostStatsRange}
+            onHostStatsRangeChange={setHostStatsRange}
+            groupRooms={groupRooms.rooms}
+            onSelectGroup={selectGroup}
+            harnessResolver={harnessResolver}
             onPrev={onPrevPage}
             onNext={onNextPage}
             onLoadMore={listRows.length < MAX_MERGED_SESSIONS ? onLoadMore : undefined}
@@ -550,11 +693,17 @@ export function App({
               history={history}
               summary={summary}
               rows={listRows}
+              tree={threadTree}
+              groupMemberships={selectedMemberships}
+              harnessResolver={harnessResolver}
+              locale={locale}
               selected={selected}
               currentTitle={currentTitle}
               currentHarness={currentHarness}
+              currentHarnessIcon={harnessDesc.icon}
               scrollContainerRef={surface}
               onHeroVisibility={setHeroHidden}
+              onSelectGroup={!embedded ? selectGroup : undefined}
               onSelect={select}
               retry={refresh}
               t={t}

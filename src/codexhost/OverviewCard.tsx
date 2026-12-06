@@ -2,12 +2,15 @@ import { memo, type ReactElement } from 'react'
 import { fmt } from '../client/format.ts'
 import type { SessionRow } from './api.ts'
 import { formatUsd } from './format.ts'
+import type { ThreadGroupMembership } from './groups.ts'
+import { HarnessIcon, resolveHarnessDescriptor, type HarnessResolver } from './harness.tsx'
 import type { Translate } from './i18n.ts'
 import { occupancyOf, type Usage } from './model.ts'
 import { dateKeyOf, workspaceLabelOf } from './overview-model.ts'
 
 function relationLabel(row: SessionRow, t: Translate): string | null {
   if (row.origin === 'subagent') return t('relationSubagent')
+  if (row.handoff) return t('relationHandoff')
   if (row.forkParentId) return t('relationFork')
   if (row.treeParentId) return t('relationTree')
   return null
@@ -72,6 +75,8 @@ export const OverviewSessionCard = memo(function OverviewSessionCard({
   usage,
   isSelected,
   isCompared,
+  groupMemberships,
+  harnessResolver,
   onSelect,
   onToggleCompare,
   t,
@@ -80,6 +85,8 @@ export const OverviewSessionCard = memo(function OverviewSessionCard({
   usage: Usage | null
   isSelected: boolean
   isCompared: boolean
+  groupMemberships?: readonly ThreadGroupMembership[]
+  harnessResolver?: HarnessResolver
   onSelect: (id: string) => void
   onToggleCompare: (id: string) => void
   t: Translate
@@ -87,6 +94,7 @@ export const OverviewSessionCard = memo(function OverviewSessionCard({
   const occ = occupancyOf(usage)
   const ws = workspaceLabelOf(row.cwd)
   const rel = relationLabel(row, t)
+  const harnessDesc = resolveHarnessDescriptor(row.harness, row.harnessName, harnessResolver)
   const cacheRate = usage?.cacheHitRatePercent ?? usage?.sessionCacheHitRatePercent
   return (
     <article
@@ -118,7 +126,28 @@ export const OverviewSessionCard = memo(function OverviewSessionCard({
       </div>
       <div className="ch-ov-card-tags">
         {ws && <span className="ch-meta-tag is-ws">{ws}</span>}
-        <span className="ch-meta-tag">{row.harness ?? 'CodexHost'}</span>
+        <span className="ch-meta-tag ch-harness-tag">
+          <HarnessIcon icon={harnessDesc.icon} size={12} />
+          {harnessDesc.name}
+        </span>
+        {row.roleName && <span className="ch-meta-tag">{row.roleName}</span>}
+        {groupMemberships &&
+          groupMemberships.slice(0, 2).map((membership) => (
+            <span
+              key={membership.room.roomId}
+              className="ch-meta-tag is-group-mode"
+              title={`${t('groupBadge')}: ${membership.room.title}`}
+            >
+              {t('groupBadge')} · {membership.room.title}
+              {membership.isLeader ? ` (${t('groupLeader')})` : ''}
+            </span>
+          ))}
+        {row.running && (
+          <span className="ch-dot-pill">
+            <i className="ch-state-dot is-running" />
+            {t('statusRunning')}
+          </span>
+        )}
         {isSelected && <span className="ch-meta-tag is-current">{t('currentSession')}</span>}
         {rel && (
           <span className="ch-dot-pill">

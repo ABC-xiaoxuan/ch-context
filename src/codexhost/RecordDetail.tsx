@@ -8,10 +8,12 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { fmt, fmtTime } from '../client/format.ts'
-import type { HistoryItem } from './api.ts'
+import { CodexHostClient, type HistoryItem } from './api.ts'
 import { RecordBadges, RecordNotices } from './components.tsx'
 import { extractRecordDiff } from './diff-view.ts'
 import { DiffViewer } from './DiffViewer.tsx'
+import { formatBytes } from './format.ts'
+import { parseGroupDeliveryEnvelope } from './groups.ts'
 import type { Translate } from './i18n.ts'
 import { parseLosslessJson } from './json-view.ts'
 import { JsonViewer } from './JsonViewer.tsx'
@@ -19,6 +21,7 @@ import { RichText } from './RichText.tsx'
 import { findTextMatches, type TextMatch } from './treemap.ts'
 
 type ViewMode = 'rich' | 'raw' | 'json' | 'diff'
+const toolOutputClient = new CodexHostClient()
 
 function lineCountOf(text: string): number {
   if (!text) return 0
@@ -77,9 +80,54 @@ export function InlineRecordDetail({
   onFocus: (id: string) => void
   t: Translate
 }): ReactElement {
-  const source = item.arguments ?? item.text
-  const parsedDiff = useMemo(() => extractRecordDiff(item), [item])
+  const [fullOutput, setFullOutput] = useState<{
+    text: string
+    truncated: boolean
+  } | null>(null)
+  const [fullOutputLoading, setFullOutputLoading] = useState(false)
+  const [fullOutputError, setFullOutputError] = useState<string | null>(null)
+  const fullOutputAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => fullOutputAbortRef.current?.abort(), [])
+  const effectiveItem = useMemo(
+    () => (fullOutput ? { ...item, text: fullOutput.text } : item),
+    [item, fullOutput],
+  )
+  const source = fullOutput ? fullOutput.text : (item.arguments ?? item.text)
+  const parsedDiff = useMemo(() => extractRecordDiff(effectiveItem), [effectiveItem])
   const parsedJson = useMemo(() => parseLosslessJson(source), [source])
+  const groupDelivery = useMemo(
+    () => (item.kind === 'user' ? parseGroupDeliveryEnvelope(item.text) : null),
+    [item.kind, item.text],
+  )
+  const previews = item.hostOutputPreviews ?? []
+  const totalPreviewBytes = useMemo(
+    () => previews.reduce((sum, entry) => sum + entry.bytes, 0),
+    [previews],
+  )
+  const loadFullOutput = (): void => {
+    if (previews.length === 0 || fullOutputLoading) return
+    fullOutputAbortRef.current?.abort()
+    const controller = new AbortController()
+    fullOutputAbortRef.current = controller
+    setFullOutputLoading(true)
+    setFullOutputError(null)
+    void Promise.all(
+      previews.map((entry) => toolOutputClient.readToolOutput(entry.reference, controller.signal)),
+    )
+      .then((results) => {
+        if (controller.signal.aborted) return
+        setFullOutput({
+          text: results.map((entry) => entry.text).join('\n'),
+          truncated: results.some((entry) => entry.truncated),
+        })
+        setFullOutputLoading(false)
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        setFullOutputLoading(false)
+        setFullOutputError(error instanceof Error ? error.message : t('fullOutputFailed'))
+      })
+  }
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     item.kind === 'user' || item.kind === 'assistant'
       ? 'rich'
@@ -296,9 +344,9 @@ export function InlineRecordDetail({
     ) : null
 
   const renderBody = (): ReactElement => {
-    if (item.text.length === 0 && !item.arguments) return <p className="ch-note">{t('blank')}</p>
+    if (effectiveItem.text.length === 0 && !item.arguments) return <p className="ch-note">{t('blank')}</p>
     if (effectiveMode === 'diff' && parsedDiff) return <DiffViewer diff={parsedDiff} t={t} />
-    if (effectiveMode === 'rich') return <RichText text={item.text} t={t} />
+    if (effectiveMode === 'rich') return <RichText text={effectiveItem.text} t={t} />
     if (effectiveMode === 'json' && parsedJson) {
       return (
         <>
@@ -428,6 +476,52 @@ export function InlineRecordDetail({
         )}
       </div>
       <RecordNotices item={item} t={t} />
+      {groupDelivery && (
+        <div className="ch-group-delivery-strip">
+          <span className="ch-meta-tag is-group-mode">{t('groupDeliveryBadge')}</span>
+          {groupDelivery.roomTitle && <b>{groupDelivery.roomTitle}</b>}
+          {groupDelivery.messageCount > 0 && (
+            <span className="ch-meta-tag">{groupDelivery.messageCount} msg</span>
+          )}
+          {groupDelivery.hasRoster && (
+            <span className="ch-meta-tag">{t('groupDeliveryRoster')}</span>
+          )}
+          {groupDelivery.memoryVersion !== undefined && (
+            <span className="ch-meta-tag">
+              {t('groupMemoryTitle')} v{groupDelivery.memoryVersion}
+            </span>
+          )}
+          {groupDelivery.hasOmittedMessages && (
+            <span className="ch-meta-tag is-warn">{t('groupDeliveryOmitted')}</span>
+          )}
+        </div>
+      )}
+      {previews.length > 0 && (
+        <div className="ch-full-output-bar">
+          {fullOutput ? (
+            <span className="ch-meta-tag is-ok">
+              {t('fullOutputLoaded')} ({fmt(fullOutput.text.length)} {t('charsUnit')})
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="ch-mini-button ch-full-output-btn"
+              disabled={fullOutputLoading}
+              onClick={loadFullOutput}
+            >
+              {fullOutputLoading
+                ? t('loadingFullOutput')
+                : `${t('loadFullOutput')} (${formatBytes(totalPreviewBytes)})`}
+            </button>
+          )}
+          {fullOutput?.truncated && <span className="ch-note">{t('fullOutputTruncated')}</span>}
+          {fullOutputError && (
+            <span className="ch-note ch-record-notice is-error" role="alert">
+              {t('fullOutputFailed')} {fullOutputError}
+            </span>
+          )}
+        </div>
+      )}
       {item.nonTextBlocks && item.nonTextBlocks.length > 0 && (
         <div className="ch-nontext-strip">
           <span>{t('nonTextContent')}</span>

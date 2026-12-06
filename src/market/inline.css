@@ -293,3 +293,27 @@ body[data-ds-dark-theme] .ch-inline-overlay.is-drawer {
     transition: none !important;
   }
 }
+.ch-context.ch-right-sidebar {
+  background: var(--dsw-alias-bg-base, var(--cx-page-bg, var(--ch-canvas)));
+}
+.ch-context.ch-right-sidebar .ch-shell {
+  padding: 8px 10px 18px;
+}
+.ch-context.ch-right-sidebar .ch-page-heading {
+  padding: 6px 8px;
+  margin-bottom: 8px;
+}
+.ch-context.ch-right-sidebar .ch-brand-stack .ch-brand {
+  display: none;
+}
+@container (max-width: 520px) {
+  .ch-context.ch-right-sidebar .ch-heading-actions {
+    gap: 4px;
+  }
+  .ch-context.ch-right-sidebar .ch-dock-bar {
+    flex-wrap: wrap;
+  }
+  .ch-context.ch-right-sidebar .ch-tl-aside {
+    flex-wrap: wrap;
+  }
+}

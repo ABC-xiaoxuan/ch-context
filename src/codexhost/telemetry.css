@@ -883,3 +883,25 @@ button.ch-l-chip:hover {
   .ch-context .lc-donut { margin-inline: auto; }
   .ch-sl-grid { grid-template-columns: 1fr; }
 }
+.ch-harness-icon { display: inline-block; flex: none; object-fit: contain; border-radius: 3px; vertical-align: -2px; }
+.ch-harness-icon.is-fallback { color: var(--ch-muted); }
+.ch-source-badge, .ch-harness-tag { display: inline-flex; align-items: center; gap: 4px; }
+.ch-quota-strip { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--ch-border-fine); display: flex; flex-direction: column; gap: 6px; }
+.ch-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; font-weight: 600; color: var(--ch-muted); }
+.ch-quota-reset-badge { padding: 1px 6px; border-radius: 99px; background: var(--ch-ok-soft); color: var(--ch-green); font-variant-numeric: tabular-nums; }
+.ch-quota-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 7px; }
+.ch-quota-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--ch-border-fine); border-radius: 7px; background: var(--ch-sub); min-width: 0; }
+.ch-quota-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ch-quota-label { color: var(--ch-ink-2); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ch-quota-vals { display: inline-flex; align-items: baseline; gap: 5px; flex: none; }
+.ch-quota-vals small { color: var(--ch-muted); font-size: 10px; }
+.ch-quota-vals b { font-family: var(--ch-num); font-weight: 650; color: var(--ch-green); }
+.ch-quota-row.is-warn .ch-quota-vals b { color: var(--ch-amber); }
+.ch-quota-row.is-danger .ch-quota-vals b { color: var(--ch-danger); }
+.ch-quota-bar { height: 4px; border-radius: 99px; background: var(--ch-track); overflow: hidden; }
+.ch-quota-bar i { display: block; height: 100%; border-radius: 99px; background: var(--ch-green); }
+.ch-quota-row.is-warn .ch-quota-bar i { background: var(--ch-amber); }
+.ch-quota-row.is-danger .ch-quota-bar i { background: var(--ch-danger); }
+.ch-quota-reset { font-size: 10px; color: var(--ch-muted); }
+.ch-balance-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--ch-muted); font-variant-numeric: tabular-nums; }
+.ch-balance-row b { font-family: var(--ch-num); color: var(--ch-ink); font-weight: 650; }

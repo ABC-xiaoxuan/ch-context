@@ -715,3 +715,26 @@
   .ch-ts-arg-row { grid-template-columns: 1fr; gap: 2px; }
   .ch-record-chars { display: none; }
 }
+.ch-source-text code,
+.ch-record-content pre,
+.ch-record-content code {
+  font-variant-ligatures: none;
+}
+.ch-full-output-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  margin-bottom: 6px;
+}
+.ch-full-output-btn {
+  border-color: var(--ch-pill-active-border);
+  background: var(--ch-pill-active-bg);
+  color: var(--ch-pill-active-fg);
+  font-weight: 550;
+}
+.ch-meta-tag.is-ok {
+  background: var(--ch-ok-soft);
+  color: var(--ch-green);
+}

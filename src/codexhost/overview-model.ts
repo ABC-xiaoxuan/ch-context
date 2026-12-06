@@ -64,7 +64,13 @@ export function workspaceLabelOf(cwd?: string): string | null {
 }
 
 export function hasSessionRelation(row: SessionRow): boolean {
-  return Boolean(row.origin === 'subagent' || row.forkParentId || row.treeParentId || row.parentId)
+  return Boolean(
+    row.origin === 'subagent' ||
+      row.forkParentId ||
+      row.treeParentId ||
+      row.parentId ||
+      row.handoff,
+  )
 }
 
 export type DateRangeKey = 'all' | 'today' | '7d' | '30d'

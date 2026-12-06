@@ -6,10 +6,10 @@ Read-only context and conversation insights for **CodexHost Web**. An independen
 
 The marketplace package follows CodexHost's [Host extension development guide](https://github.com/BytePioneer-AI/codex-host/blob/main/.agents/skills/codexhost-add-desktop-extension/SKILL.md):
 
-- Root `manifest.json` with **`manifestVersion: 2`**.
+- Root `manifest.json` with **`manifestVersion: 2`** and declarative `settingsSchema` synced with extension storage.
 - A standard ESM `web` entry exporting `activate(api)`.
-- Main-panel, settings and in-conversation overlay contributions through the public `WebExtensionApi` (`api.panels.register`, `api.settings.registerPage`, `api.dom.mount`, and optional `api.session` / `api.navigate` on CodexHost 0.29+).
-- Owned Shadow DOM with scoped CSS, self-contained React, bundled offline Inter Variable Latin typography, abort/dispose cleanup and extension-owned language, palette, density and font preferences.
+- Native right-sidebar tab (`api.rightSidebar` on CodexHost 0.37+), main-panel, settings and in-conversation dock/overlay contributions through the public `WebExtensionApi` (`api.panels.register`, `api.settings.registerPage`, `api.dom.mount`, and optional `api.session`, `api.navigate`, `api.threads`, `api.harnesses`, `api.rightSidebar`).
+- Owned Shadow DOM with scoped CSS (chaining `--dsw-*` and `--cx-page-*` Host tokens), self-contained React with ErrorBoundary isolation, bundled offline Inter Variable Latin typography, abort/dispose cleanup and extension-owned language, layout, palette, density, font and dock-badge preferences.
 - **CH Web only**, with no `desktop`, `page`, `widget` or `backend` declaration. No extension backend process is started.
 - No private React/Cordis objects, ModuleLoader integration or credential files are used by the native entry. Data reads use the existing authenticated, same-origin Web client channel.
 
@@ -21,13 +21,14 @@ Use **Plugins → Plugin Center** in CodexHost 0.25.0 or newer. Import the publi
 https://github.com/ABC-xiaoxuan/ch-context
 ```
 
-Enable **Context Insights / 上下文洞察**. Inside any active conversation, click **Context / 上下文** to inspect context in place without leaving the chat (mounted in `composer-dock` beside CodexHost's native context meter and automatically locked to the active thread on CodexHost 0.29+, or via a compact in-conversation floating button on CodexHost 0.25–0.28). You can also open the sidebar entry for multi-conversation Overview and inspection. On CodexHost 0.29+, the sidebar entry remembers the last active conversation automatically; on earlier Hosts without `api.session`, selection remains explicit without guessing from private state. Use the panel's language selector or its settings page for Auto / English / Chinese.
+Enable **Context Insights / 上下文洞察**. On CodexHost 0.37+, open it directly from the native right-sidebar top strip or start guide (with live occupancy tab titles) so you can inspect context side-by-side while chatting, or click **Context / 上下文** in `composer-dock` (CodexHost 0.29+) or press `Alt+Shift+I`. On CodexHost 0.25–0.28 without `api.session` / `composer-dock`, a compact in-conversation floating button opens the overlay in place. You can also open the left sidebar entry for Host-wide machine statistics and multi-conversation Overview. Preferences can be configured from CodexHost's Plugin Detail modal (`settingsSchema`), the extension settings page, or the panel language selector.
 
 First marketplace registration requires the catalog maintainers' review. A public GitHub Release alone does not mean the extension is already listed.
 
 ## Features
 
-- DSH Crisp default palette with WCAG AA light/dark contrast, bundled offline Inter Variable typography (paired with CJK system fonts and optional Mono Metrics / System font presets), extension-owned palette options (DSH Crisp, Apple Graphite, Warm Paper, Precision Slate) and Standard/Compact density settings stored inside extension preferences.
+- **Native CodexHost 0.37+ integration**: first-class right-sidebar tab (`pinInStrip` + start guide + live occupancy title), `api.threads.watchTree` merged thread-tree / delegation / cross-Harness handoff network with live status dots, `api.harnesses.describe` native Harness icons, Host-wide machine usage statistics (`codexhost/usage/statistics/get`), on-demand full tool output loading (`session/toolOutput`), account quota/balance strip, declarative `settingsSchema`, and Web Locks + `BroadcastChannel` shared event stream.
+- **In-conversation ergonomics**: `composer-dock` trigger with observed occupancy badge (plus opt-in auto-fetch), `Alt+Shift+I` shortcut, native right-sidebar / right-drawer / full-overlay modes, Diff viewer, collapsible reasoning blocks, non-text block summaries, error-loop/compaction diagnostics and cumulative `Append older` loading (up to 600 records).
 - Two-column Context Stats Ledger (5 semantic KPI tiles with clickable Window Clues + 2×2 tool/command/file/volume breakdown) paired with the Current Context hero gauge (13px hatched capacity bar with 75%/90% reference zones, observation sparkline and integrated top-3 largest records by character volume), symmetric Dual Donuts (Token Stats + loaded-window Payload Distribution strictly by measured text characters with hover/click cross-dimming), plus a sticky header with an out-of-flow floating occupancy pill when scrolled past the hero.
 - Full-width Stacked / DNA Activity Timeline & Context Browser workbench: Step/Turn granularity, Total/Delta character-volume modes, chronological DNA bar mode, circular Milestone Pins (Peak payload & Tool error) with collision-free `#seq` step flags, interactive proportional Turn Ribbon, 3-row Step Summary + category bar, bidirectional filter highlighting, Squarified Treemap, chronological DNA split bar, Categories / Sequence / Split dual-pane browser views, inline-expandable category accordions, structured tool-call argument tables, lossless read-only JSON tree viewer, full-width Focus Reader modal, Find-in-Record match highlighting and scoped keyboard shortcuts (`/` search, `[` / `]` step filtered records, `Esc` clear).
 - Dockable bottom panels (`All panels`, `File activity`, `Command executions`, `Session network`) with read/write/search filters, command KPIs and searchable program distribution bars, inline output previews and visual Session Network node tree.
@@ -51,7 +52,7 @@ npm run pack:market
 
 `npm run check` performs strict type checking, focused Node tests, both builds, and native/compatibility package validation. Browser commands require installed Chrome/Edge/Chromium; set `CH_CONTEXT_CHROME_PATH` when needed. Synthetic fixtures exercise UI and lifecycle without model turns or real conversation data.
 
-- `npm run pack:market` creates `dist/ch-context-1.2.0.zip` and its SHA-256 file. The ZIP contains only the native manifest, prebuilt ESM/CSS, declared raster assets, documentation (`README.md`, `CHANGELOG.md`) and licenses. ZIP timestamps and text line endings are normalized. Release images are also attached individually for the official registry's byte comparison.
+- `npm run pack:market` creates `dist/ch-context-1.3.0.zip` and its SHA-256 file. The ZIP contains only the native manifest, prebuilt ESM/CSS, declared raster assets, documentation (`README.md`, `CHANGELOG.md`) and licenses. ZIP timestamps and text line endings are normalized. Release images are also attached individually for the official registry's byte comparison.
 
 Tracked prebuilt files `web/index.mjs`, `web/style.css` and `lib/client.js` must be rebuilt with source changes. CI rejects stale artifacts. Never change published ZIP bytes without increasing the manifest version.
 
