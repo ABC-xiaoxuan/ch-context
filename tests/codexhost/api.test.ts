@@ -630,3 +630,36 @@ test('historySince skips session/page when asOfSeq is unchanged and fetches when
   await assert.rejects(advanced.client.historySince('', signal(), 12), /session id/)
   await assert.rejects(advanced.client.historySince('session-a', signal(), -1), /throughSeq/)
 })
+
+test('inspectUsage supports exact refresh and falls back when host rejects exact refresh with -32602', async () => {
+  const bodies: Record<string, unknown>[] = []
+  const client = new CodexHostClient((async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    bodies.push(body)
+    const params = body.params as Record<string, unknown>
+    if (params.refresh === 'exact') {
+      return new Response(
+        JSON.stringify({
+          error: { code: -32602, message: 'Exact Usage refresh is only available for External Threads' },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(
+      JSON.stringify({
+        result: { threadId: 'thread-official', usage: { contextUsedTokens: 12_000, contextWindowTokens: 200_000 } },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  }) as typeof fetch)
+
+  const result = await client.inspectUsage('thread-official', signal(), { exact: true })
+  assert.deepEqual(result, {
+    threadId: 'thread-official',
+    usage: { contextUsedTokens: 12_000, contextWindowTokens: 200_000 },
+  })
+  assert.deepEqual(bodies, [
+    { method: 'codexhost/thread/usage/inspect', params: { threadId: 'thread-official', refresh: 'exact' } },
+    { method: 'codexhost/thread/usage/inspect', params: { threadId: 'thread-official' } },
+  ])
+})

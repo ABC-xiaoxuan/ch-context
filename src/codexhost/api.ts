@@ -363,16 +363,48 @@ export class CodexHostClient {
     return result.value
   }
 
-  async inspectUsage(threadId: string, signal: AbortSignal): Promise<unknown> {
+  async inspectUsage(
+    threadId: string,
+    signal: AbortSignal,
+    options?: { exact?: boolean },
+  ): Promise<unknown> {
     identity(threadId, 'thread id')
-    const envelope = await this.post(
-      'api/ch/v1/rpc',
-      {
-        method: 'codexhost/thread/usage/inspect',
-        params: { threadId },
-      },
-      signal,
-    )
+    let envelope: ObjectValue
+    if (options?.exact) {
+      try {
+        envelope = await this.post(
+          'api/ch/v1/rpc',
+          {
+            method: 'codexhost/thread/usage/inspect',
+            params: { threadId, refresh: 'exact' },
+          },
+          signal,
+        )
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof Error && error.message.includes('(-32602)')) {
+          envelope = await this.post(
+            'api/ch/v1/rpc',
+            {
+              method: 'codexhost/thread/usage/inspect',
+              params: { threadId },
+            },
+            signal,
+          )
+        } else {
+          throw error
+        }
+      }
+    } else {
+      envelope = await this.post(
+        'api/ch/v1/rpc',
+        {
+          method: 'codexhost/thread/usage/inspect',
+          params: { threadId },
+        },
+        signal,
+      )
+    }
     const result = object(envelope.result, 'usage result')
     if (result.threadId !== threadId)
       throw new Error('Invalid usage result: thread identity mismatch')

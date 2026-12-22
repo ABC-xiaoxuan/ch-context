@@ -26,6 +26,18 @@ test('usage notifications invalidate snapshots only for their own thread', () =>
     false,
   )
   assert.equal(
+    isUsageInvalidation({ type: 'changed', threadId: 'a', method: 'thread/compacted' }, 'a'),
+    true,
+  )
+  assert.equal(
+    isUsageInvalidation({ type: 'changed', threadId: 'a', method: 'turn/completed' }, 'a'),
+    true,
+  )
+  assert.equal(
+    isUsageInvalidation({ type: 'changed', threadId: 'b', method: 'thread/compacted' }, 'a'),
+    false,
+  )
+  assert.equal(
     isUsageInvalidation({ type: 'changed', threadId: 'a', method: 'turn/started' }, 'a'),
     false,
   )

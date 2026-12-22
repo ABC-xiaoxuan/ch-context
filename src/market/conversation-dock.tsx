@@ -14,6 +14,7 @@ import { formatUsd } from '../codexhost/format.ts'
 import type { ViewContext } from '../codexhost/hooks.ts'
 import { translator } from '../codexhost/i18n.ts'
 import { isThreadId, usageOf } from '../codexhost/model.ts'
+import { observeUsageChanges } from '../codexhost/realtime.ts'
 import {
   getThreadOccupancy,
   publishThreadUsage,
@@ -158,25 +159,71 @@ function DockTriggerPill({
   const occupancy = useSyncExternalStore(subscribeThreadOccupancy, readOccupancy, readOccupancy)
 
   useEffect(() => {
-    if (
-      !visible ||
-      dock.open ||
-      !pref.dockLiveBadge ||
-      !activeThreadId ||
-      (occupancy !== undefined && runEpoch === 0) ||
-      (typeof document !== 'undefined' && document.visibilityState === 'hidden')
-    ) {
+    if (!visible || dock.open || !pref.dockLiveBadge || !activeThreadId) {
       return
     }
     const controller = new AbortController()
-    void dockClient
-      .inspectUsage(activeThreadId, controller.signal)
-      .then((value) => {
-        if (!controller.signal.aborted) publishThreadUsage(activeThreadId, usageOf(value))
-      })
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [visible, dock.open, pref.dockLiveBadge, activeThreadId, occupancy, runEpoch])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let deferred = false
+    let deferredExact = false
+    const load = (exact = false): void => {
+      if (controller.signal.aborted) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        deferred = true
+        if (exact) deferredExact = true
+        return
+      }
+      void dockClient
+        .inspectUsage(activeThreadId, controller.signal, exact ? { exact: true } : undefined)
+        .then((value) => {
+          if (!controller.signal.aborted) publishThreadUsage(activeThreadId, usageOf(value))
+        })
+        .catch(() => undefined)
+    }
+    const scheduleLoad = (method?: string): void => {
+      const exact = method === 'thread/compacted'
+      if (exact) deferredExact = true
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        deferred = true
+        return
+      }
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        const nextExact = deferredExact
+        deferredExact = false
+        load(nextExact)
+      }, 150)
+    }
+    const onVisibilityChange = (): void => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'hidden' &&
+        deferred &&
+        !controller.signal.aborted
+      ) {
+        deferred = false
+        const nextExact = deferredExact
+        deferredExact = false
+        load(nextExact)
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    if (getThreadOccupancy(activeThreadId) === undefined || runEpoch > 0) {
+      load()
+    }
+    const stop = observeUsageChanges(activeThreadId, scheduleLoad, noop)
+    return () => {
+      controller.abort()
+      stop()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [visible, dock.open, pref.dockLiveBadge, activeThreadId, runEpoch])
 
   useEffect(() => {
     if (!visible || dock.open) return

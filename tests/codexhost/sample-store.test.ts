@@ -45,6 +45,13 @@ test('publishThreadUsage notifies subscribers and deduplicates identical snapsho
     })
     assert.equal(notifications, 2)
     assert.equal(getThreadOccupancy('thread-1')?.percent, 45)
+
+    publishThreadUsage('thread-1', null)
+    assert.equal(notifications, 3)
+    assert.equal(getThreadOccupancy('thread-1'), undefined)
+
+    publishThreadUsage('thread-1', null)
+    assert.equal(notifications, 3)
   } finally {
     stop()
     clearOccupancyStore()
