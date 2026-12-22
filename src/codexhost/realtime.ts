@@ -1,20 +1,29 @@
 import { recordOf } from './model.ts'
 
-export function isUsageInvalidation(value: unknown, threadId: string): boolean {
+const USAGE_INVALIDATION_METHODS = new Set([
+  'codexhost/thread/usage/updated',
+  'thread/tokenUsage/updated',
+  'thread/updated',
+  'thread/compacted',
+  'turn/completed',
+])
+
+export function usageInvalidationMethod(value: unknown, threadId: string): string | null {
   const event = recordOf(value)
-  if (event?.type !== 'changed') return false
-  if (typeof event.threadId === 'string' && event.threadId !== threadId) return false
-  return (
-    typeof event.method === 'string' &&
-    ['codexhost/thread/usage/updated', 'thread/tokenUsage/updated', 'thread/updated'].includes(
-      event.method,
-    )
-  )
+  if (event?.type !== 'changed') return null
+  if (typeof event.threadId === 'string' && event.threadId !== threadId) return null
+  return typeof event.method === 'string' && USAGE_INVALIDATION_METHODS.has(event.method)
+    ? event.method
+    : null
+}
+
+export function isUsageInvalidation(value: unknown, threadId: string): boolean {
+  return usageInvalidationMethod(value, threadId) !== null
 }
 
 export function observeUsageChanges(
   threadId: string,
-  invalidate: () => void,
+  invalidate: (method?: string) => void,
   connected: (value: boolean) => void,
   fetcher: typeof fetch = fetch,
 ): () => void {
@@ -47,7 +56,8 @@ export function observeUsageChanges(
             start = newline + 1
             if (!line) continue
             try {
-              if (isUsageInvalidation(JSON.parse(line), threadId)) invalidate()
+              const method = usageInvalidationMethod(JSON.parse(line), threadId)
+              if (method !== null) invalidate(method)
             } catch {
               continue
             }

@@ -180,12 +180,15 @@ export function useUsage(
     let timer: ReturnType<typeof setTimeout> | undefined
     let running = false
     let pending = false
+    let pendingExact = false
     let sawDisconnect = false
     let deferredWhileHidden = false
-    const load = async (): Promise<void> => {
+    let deferredExact = false
+    const load = async (exact = false): Promise<void> => {
       if (!id || controller.signal.aborted) return
       if (running) {
         pending = true
+        if (exact) pendingExact = true
         return
       }
       running = true
@@ -193,7 +196,7 @@ export function useUsage(
       const current = (): boolean =>
         !controller.signal.aborted && source.current.generation === generation
       try {
-        const value = await client.inspectUsage(id, controller.signal)
+        const value = await client.inspectUsage(id, controller.signal, exact ? { exact: true } : undefined)
         if (!current()) return
         const usage = usageOf(value)
         const time = Date.now()
@@ -237,26 +240,35 @@ export function useUsage(
       } finally {
         running = false
         if (pending && !controller.signal.aborted) {
+          const nextExact = pendingExact
           pending = false
-          void load()
+          pendingExact = false
+          void load(nextExact)
         }
       }
     }
-    const scheduleLoad = (): void => {
+    const scheduleLoad = (method?: string): void => {
+      const exact = method === 'thread/compacted'
       if (isDocumentHidden()) {
         deferredWhileHidden = true
+        if (exact) deferredExact = true
         return
       }
+      if (exact) deferredExact = true
       if (timer !== undefined) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = undefined
-        void load()
+        const nextExact = deferredExact
+        deferredExact = false
+        void load(nextExact)
       }, 150)
     }
     const onVisibilityChange = (): void => {
       if (!isDocumentHidden() && deferredWhileHidden && !controller.signal.aborted) {
         deferredWhileHidden = false
-        void load()
+        const nextExact = deferredExact
+        deferredExact = false
+        void load(nextExact)
       }
     }
     if (typeof document !== 'undefined') {
@@ -277,7 +289,7 @@ export function useUsage(
               snapshotSequence: 0,
             },
       )
-      void load()
+      void load(revision > 0)
     }
     const stop =
       id && projection === undefined

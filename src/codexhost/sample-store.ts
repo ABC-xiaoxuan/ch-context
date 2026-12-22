@@ -100,7 +100,12 @@ const occupancyListeners = new Set<() => void>()
 export function publishThreadUsage(threadId: string | undefined, usage: Usage | null): void {
   if (!threadId) return
   const occ = occupancyOf(usage)
-  if (!occ) return
+  if (!occ) {
+    if (occupancyMap.delete(threadId)) {
+      for (const listener of [...occupancyListeners]) listener()
+    }
+    return
+  }
   const next: OccupancyBadgeSnapshot = {
     percent: occ.percent,
     ...(occ.used === undefined ? {} : { used: occ.used }),
